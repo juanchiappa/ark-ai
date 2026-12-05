@@ -9,10 +9,10 @@ Esta hoja de ruta define la evolución incremental de `ark-ai` desde su núcleo 
 **Objetivo:** Establecer los cimientos portables del sistema, detectando con precisión el hardware anfitrión y levantando el entorno adecuado sin requerir instalación ni red.
 
 - [x] Inicialización del workspace Rust (`edition = "2024"`, `resolver = "2"`) y gobernanza offline estricta.
-- [ ] **`core/hw-probe`**: Detección multiplataforma (Windows / Linux) de CPU, extensiones SIMD (`AVX2`, `AVX-512`, `NEON`), memoria RAM total/disponible y GPU/VRAM disponible.
-- [ ] **`core/tier-selector`**: Motor determinista de clasificación en niveles operativos (`Tier0SearchOnly`, `Tier1CpuCompact`, `Tier2Accelerated`) garantizando degradación elegante.
-- [ ] **`packages/launcher`**: Ejecutable portable *zero-install* que orquesta el arranque en `127.0.0.1`, gestiona procesos hijos limpios y expone estado diagnóstico local.
-- [ ] Registro de mediciones empíricas reales de arranque y consumo en `README.md`.
+- [x] **`core/hw-probe`**: Detección multiplataforma (Windows / Linux) de CPU, extensiones SIMD (`AVX2`, `AVX-512`), runtime Vulkan, memoria RAM total/disponible y GPU/VRAM disponible.
+- [x] **`core/tier-selector`**: Motor determinista de clasificación en niveles operativos (`Tier1Emergency`, `Tier2Standard`, `Tier3High`) y backends (`Cuda`, `Vulkan`, `CpuAvx2`, `CpuGeneric`, `BitNet`) garantizando degradación elegante y protección contra OOM.
+- [x] **`packages/launcher`**: Ejecutable portable *zero-install* que orquesta el arranque en `127.0.0.1`, sirve consola web 100 % offline embebida, gestiona procesos hijos limpios y degrada a `MissingAssets` cuando faltan modelos o motores.
+- [x] Registro de mediciones empíricas reales de tamaño binario, arranque y consumo RAM en `README.md`.
 
 ---
 

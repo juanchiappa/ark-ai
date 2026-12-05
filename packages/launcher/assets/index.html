@@ -1,0 +1,602 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ark-ai · Consola Offline de Supervivencia</title>
+  <style>
+    :root {
+      --bg-base: #0b0e11;
+      --bg-panel: #12171d;
+      --bg-elevated: #182028;
+      --border: #26323f;
+      --text-main: #e4eaf0;
+      --text-muted: #8b9bb0;
+      --accent: #38bdf8;
+      --ok-bg: rgba(16, 185, 129, 0.14);
+      --ok-border: #10b981;
+      --ok-text: #6ee7b7;
+      --warn-bg: rgba(245, 158, 11, 0.14);
+      --warn-border: #f59e0b;
+      --warn-text: #fcd34d;
+      --err-bg: rgba(239, 68, 68, 0.14);
+      --err-border: #ef4444;
+      --err-text: #fca5a5;
+      --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, Ubuntu, sans-serif;
+      --font-mono: ui-monospace, "Cascadia Code", "Source Code Pro", Menlo, Consolas, monospace;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      background-color: var(--bg-base);
+      color: var(--text-main);
+      font-family: var(--font-sans);
+      line-height: 1.5;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+
+    header {
+      background: var(--bg-panel);
+      border-bottom: 1px solid var(--border);
+      padding: 0.9rem 1.25rem;
+    }
+
+    .topbar {
+      max-width: 1120px;
+      margin: 0 auto;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 0.65rem;
+    }
+
+    .brand-title {
+      font-family: var(--font-mono);
+      font-size: 1.15rem;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      color: var(--text-main);
+    }
+
+    .brand-sub {
+      font-size: 0.8rem;
+      color: var(--text-muted);
+      border-left: 1px solid var(--border);
+      padding-left: 0.65rem;
+    }
+
+    .badge {
+      font-family: var(--font-mono);
+      font-size: 0.76rem;
+      font-weight: 600;
+      padding: 0.28rem 0.65rem;
+      border-radius: 4px;
+      border: 1px solid var(--border);
+      background: var(--bg-elevated);
+      color: var(--text-muted);
+    }
+
+    .badge.running {
+      background: var(--ok-bg);
+      border-color: var(--ok-border);
+      color: var(--ok-text);
+    }
+
+    .badge.missing {
+      background: var(--warn-bg);
+      border-color: var(--warn-border);
+      color: var(--warn-text);
+    }
+
+    .badge.error {
+      background: var(--err-bg);
+      border-color: var(--err-border);
+      color: var(--err-text);
+    }
+
+    main {
+      max-width: 1120px;
+      width: 100%;
+      margin: 0 auto;
+      padding: 1rem 1.25rem 1.5rem;
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 1rem;
+    }
+
+    .diagnostics-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+      gap: 0.85rem;
+    }
+
+    .card {
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 0.85rem 1rem;
+    }
+
+    .card-title {
+      font-family: var(--font-mono);
+      font-size: 0.74rem;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--text-muted);
+      margin-bottom: 0.5rem;
+    }
+
+    .kv-list {
+      display: grid;
+      grid-template-columns: auto 1fr;
+      gap: 0.25rem 0.75rem;
+      font-size: 0.86rem;
+    }
+
+    .kv-key {
+      color: var(--text-muted);
+    }
+
+    .kv-val {
+      font-family: var(--font-mono);
+      color: var(--text-main);
+      text-align: right;
+      word-break: break-word;
+    }
+
+    .reason-text {
+      margin-top: 0.55rem;
+      padding-top: 0.5rem;
+      border-top: 1px dashed var(--border);
+      font-size: 0.8rem;
+      color: var(--text-muted);
+    }
+
+    .alert-box {
+      display: none;
+      border-radius: 6px;
+      padding: 0.85rem 1rem;
+      font-size: 0.86rem;
+    }
+
+    .alert-box.visible {
+      display: block;
+    }
+
+    .alert-box.warn {
+      background: var(--warn-bg);
+      border: 1px solid var(--warn-border);
+      color: var(--warn-text);
+    }
+
+    .alert-box.err {
+      background: var(--err-bg);
+      border: 1px solid var(--err-border);
+      color: var(--err-text);
+    }
+
+    .alert-box code {
+      display: block;
+      margin-top: 0.35rem;
+      padding: 0.4rem 0.6rem;
+      background: rgba(0, 0, 0, 0.35);
+      border-radius: 4px;
+      font-family: var(--font-mono);
+      font-size: 0.8rem;
+      color: var(--text-main);
+      word-break: break-all;
+    }
+
+    .chat-container {
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      flex: 1;
+      min-height: 380px;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .policy-banner {
+      background: var(--bg-elevated);
+      border-bottom: 1px solid var(--border);
+      padding: 0.55rem 1rem;
+      font-size: 0.78rem;
+      color: var(--text-muted);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.75rem;
+    }
+
+    .btn-secondary {
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--text-muted);
+      font-family: var(--font-mono);
+      font-size: 0.74rem;
+      padding: 0.25rem 0.55rem;
+      border-radius: 4px;
+      cursor: pointer;
+    }
+
+    .btn-secondary:hover {
+      color: var(--text-main);
+      border-color: var(--text-muted);
+    }
+
+    .messages {
+      flex: 1;
+      padding: 1rem;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 0.85rem;
+    }
+
+    .msg {
+      max-width: 85%;
+      padding: 0.7rem 0.9rem;
+      border-radius: 6px;
+      font-size: 0.9rem;
+      white-space: pre-wrap;
+      word-wrap: break-word;
+    }
+
+    .msg-role {
+      font-family: var(--font-mono);
+      font-size: 0.7rem;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      margin-bottom: 0.28rem;
+      color: var(--text-muted);
+    }
+
+    .msg.user {
+      align-self: flex-end;
+      background: #1a2c3d;
+      border: 1px solid #2b4c6b;
+    }
+
+    .msg.assistant {
+      align-self: flex-start;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+    }
+
+    .msg.error {
+      align-self: stretch;
+      max-width: 100%;
+      background: var(--err-bg);
+      border: 1px solid var(--err-border);
+      color: var(--err-text);
+    }
+
+    .composer {
+      border-top: 1px solid var(--border);
+      padding: 0.75rem 1rem;
+      display: flex;
+      gap: 0.65rem;
+      background: var(--bg-panel);
+    }
+
+    textarea {
+      flex: 1;
+      resize: none;
+      background: var(--bg-base);
+      color: var(--text-main);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 0.6rem 0.75rem;
+      font-family: var(--font-sans);
+      font-size: 0.9rem;
+      min-height: 46px;
+      max-height: 140px;
+    }
+
+    textarea:focus {
+      outline: none;
+      border-color: var(--accent);
+    }
+
+    .btn-primary {
+      background: #0284c7;
+      color: #ffffff;
+      border: 1px solid #0369a1;
+      border-radius: 4px;
+      padding: 0 1.15rem;
+      font-family: var(--font-mono);
+      font-size: 0.84rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .btn-primary:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="topbar">
+      <div class="brand">
+        <span class="brand-title">ARK-AI</span>
+        <span class="brand-sub">Estación Portable 100 % Offline · Loopback 127.0.0.1</span>
+      </div>
+      <div style="display:flex; align-items:center; gap:0.5rem;">
+        <button id="refresh-btn" class="btn-secondary" type="button">Actualizar estado</button>
+        <span id="engine-badge" class="badge">Inspeccionando hardware...</span>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="diagnostics-grid" aria-label="Diagnóstico de hardware y plan de ejecución">
+      <div class="card">
+        <div class="card-title">Hardware Detectado (Host)</div>
+        <div class="kv-list">
+          <span class="kv-key">RAM Disp. / Total</span>
+          <span id="hw-ram" class="kv-val">—</span>
+          <span class="kv-key">CPU (Físicos / Lógicos)</span>
+          <span id="hw-cores" class="kv-val">—</span>
+          <span class="kv-key">SIMD / Gráficos</span>
+          <span id="hw-features" class="kv-val">—</span>
+          <span class="kv-key">GPU Detectada</span>
+          <span id="hw-gpu" class="kv-val">—</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">Plan Determinista Seleccionado</div>
+        <div class="kv-list">
+          <span class="kv-key">Tier / Backend</span>
+          <span id="plan-tier" class="kv-val">—</span>
+          <span class="kv-key">Modelo Recomendado</span>
+          <span id="plan-model" class="kv-val">—</span>
+          <span class="kv-key">Hilos (-t) / Capas GPU (-ngl)</span>
+          <span id="plan-params" class="kv-val">—</span>
+          <span class="kv-key">Ventana Contexto (-c)</span>
+          <span id="plan-ctx" class="kv-val">—</span>
+        </div>
+        <div id="plan-reason" class="reason-text">Esperando telemetría local...</div>
+      </div>
+    </section>
+
+    <section id="status-alert" class="alert-box" role="status"></section>
+
+    <section class="chat-container" aria-label="Asistente Offline">
+      <div class="policy-banner">
+        <span>Modo Anti-Alucinación activo: prohibido inventar dosis, parámetros críticos o fuentes inexistentes.</span>
+        <button id="clear-btn" class="btn-secondary" type="button">Limpiar chat</button>
+      </div>
+
+      <div id="messages" class="messages">
+        <div class="msg assistant">
+          <div class="msg-role">ARK-AI · SISTEMA LOCAL</div>
+          <div>Consola lista en modo aislado (0 % red). Formulá tu consulta técnica o verificá el diagnóstico superior.</div>
+        </div>
+      </div>
+
+      <form id="chat-form" class="composer">
+        <textarea
+          id="prompt-input"
+          rows="2"
+          placeholder="Escribí una consulta offline (Enter para enviar, Shift+Enter para salto de línea)..."
+          required
+        ></textarea>
+        <button id="send-btn" class="btn-primary" type="submit">Enviar</button>
+      </form>
+    </section>
+  </main>
+
+  <script>
+    (function () {
+      const chatHistory = [];
+      const messagesEl = document.getElementById('messages');
+      const formEl = document.getElementById('chat-form');
+      const inputEl = document.getElementById('prompt-input');
+      const sendBtn = document.getElementById('send-btn');
+      const clearBtn = document.getElementById('clear-btn');
+      const refreshBtn = document.getElementById('refresh-btn');
+      const badgeEl = document.getElementById('engine-badge');
+      const alertEl = document.getElementById('status-alert');
+
+      function escapeHtml(text) {
+        const div = document.createElement('div');
+        div.textContent = text;
+        return div.innerHTML;
+      }
+
+      function appendMessage(role, content, isError) {
+        const wrapper = document.createElement('div');
+        wrapper.className = 'msg ' + (isError ? 'error' : role);
+
+        const roleLabel = document.createElement('div');
+        roleLabel.className = 'msg-role';
+        roleLabel.textContent = isError
+          ? 'AVISO DEL SISTEMA'
+          : (role === 'user' ? 'OPERADOR' : 'ARK-AI · LOCAL');
+
+        const body = document.createElement('div');
+        body.textContent = content;
+
+        wrapper.appendChild(roleLabel);
+        wrapper.appendChild(body);
+        messagesEl.appendChild(wrapper);
+        messagesEl.scrollTop = messagesEl.scrollHeight;
+        return body;
+      }
+
+      function renderEngineStatus(engineStatus) {
+        alertEl.className = 'alert-box';
+        alertEl.innerHTML = '';
+
+        if (engineStatus === 'Running') {
+          badgeEl.className = 'badge running';
+          badgeEl.textContent = 'MOTOR ACTIVO · 127.0.0.1:8081';
+          return;
+        }
+
+        if (engineStatus && engineStatus.MissingAssets) {
+          const info = engineStatus.MissingAssets;
+          badgeEl.className = 'badge missing';
+          badgeEl.textContent = 'DEGRADACIÓN ELEGANTE · FALTAN ACTIVOS';
+          alertEl.className = 'alert-box warn visible';
+          alertEl.innerHTML =
+            '<strong>Modo diagnóstico activo (sin motor LLM iniciado).</strong> ' +
+            'Para habilitar inferencia local, ubicá los artefactos portables en las siguientes rutas relativas al ejecutable:' +
+            '<code>Motor esperado: ' + escapeHtml(info.expected_engine) + '</code>' +
+            '<code>Modelo esperado: ' + escapeHtml(info.expected_model) + '</code>';
+          return;
+        }
+
+        if (engineStatus && engineStatus.Error) {
+          badgeEl.className = 'badge error';
+          badgeEl.textContent = 'ERROR DE MOTOR';
+          alertEl.className = 'alert-box err visible';
+          alertEl.innerHTML =
+            '<strong>No se pudo iniciar llama-server:</strong>' +
+            '<code>' + escapeHtml(String(engineStatus.Error)) + '</code>';
+          return;
+        }
+
+        badgeEl.className = 'badge error';
+        badgeEl.textContent = 'ESTADO DESCONOCIDO';
+      }
+
+      async function loadStatus() {
+        try {
+          const res = await fetch('/api/status');
+          if (!res.ok) {
+            throw new Error('HTTP ' + res.status);
+          }
+          const data = await res.json();
+          const hw = data.hardware;
+          const plan = data.plan;
+
+          document.getElementById('hw-ram').textContent =
+            hw.available_ram_mb + ' MB / ' + hw.total_ram_mb + ' MB';
+          document.getElementById('hw-cores').textContent =
+            hw.physical_cores + ' físicos / ' + hw.logical_cores + ' lógicos';
+
+          const flags = [];
+          flags.push(hw.has_avx2 ? 'AVX2: sí' : 'AVX2: no');
+          if (hw.has_avx512) flags.push('AVX-512: sí');
+          flags.push(hw.has_vulkan ? 'Vulkan: sí' : 'Vulkan: no');
+          document.getElementById('hw-features').textContent = flags.join(' · ');
+
+          if (hw.gpus && hw.gpus.length > 0) {
+            document.getElementById('hw-gpu').textContent = hw.gpus
+              .map(function (g) { return g.name + ' (' + g.vram_mb + ' MB)'; })
+              .join(', ');
+          } else {
+            document.getElementById('hw-gpu').textContent = 'Sin GPU dedicada NVIDIA';
+          }
+
+          document.getElementById('plan-tier').textContent =
+            plan.tier + ' / ' + plan.backend;
+          document.getElementById('plan-model').textContent = plan.recommended_model;
+          document.getElementById('plan-params').textContent =
+            plan.threads + ' hilos / ' + plan.gpu_layers + ' capas';
+          document.getElementById('plan-ctx').textContent = plan.context_size + ' tokens';
+          document.getElementById('plan-reason').textContent = plan.reason;
+
+          renderEngineStatus(data.engine_status);
+        } catch (err) {
+          badgeEl.className = 'badge error';
+          badgeEl.textContent = 'SIN CONEXIÓN LOCAL';
+          alertEl.className = 'alert-box err visible';
+          alertEl.textContent = 'No se pudo consultar /api/status en 127.0.0.1: ' + err.message;
+        }
+      }
+
+      async function sendPrompt(text) {
+        chatHistory.push({ role: 'user', content: text });
+        appendMessage('user', text, false);
+
+        sendBtn.disabled = true;
+        const pendingBody = appendMessage('assistant', 'Procesando localmente...', false);
+
+        try {
+          const res = await fetch('/api/chat', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ messages: chatHistory })
+          });
+
+          const payload = await res.json().catch(function () { return {}; });
+
+          if (!res.ok) {
+            chatHistory.pop();
+            pendingBody.parentElement.remove();
+            const errMsg = payload.error || ('Error HTTP ' + res.status + ' al consultar motor local.');
+            appendMessage('assistant', errMsg, true);
+            await loadStatus();
+            return;
+          }
+
+          const reply = payload.reply ||
+            (payload.choices && payload.choices[0] && payload.choices[0].message && payload.choices[0].message.content) ||
+            'Respuesta vacía del motor local.';
+
+          pendingBody.textContent = reply;
+          chatHistory.push({ role: 'assistant', content: reply });
+        } catch (err) {
+          chatHistory.pop();
+          pendingBody.parentElement.remove();
+          appendMessage('assistant', 'Fallo de comunicación con el servidor local: ' + err.message, true);
+        } finally {
+          sendBtn.disabled = false;
+          inputEl.focus();
+        }
+      }
+
+      formEl.addEventListener('submit', function (ev) {
+        ev.preventDefault();
+        const text = inputEl.value.trim();
+        if (!text || sendBtn.disabled) return;
+        inputEl.value = '';
+        sendPrompt(text);
+      });
+
+      inputEl.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Enter' && !ev.shiftKey) {
+          ev.preventDefault();
+          formEl.requestSubmit();
+        }
+      });
+
+      clearBtn.addEventListener('click', function () {
+        chatHistory.length = 0;
+        messagesEl.innerHTML = '';
+        appendMessage(
+          'assistant',
+          'Historial limpiado. El modo anti-alucinación permanece activo.',
+          false
+        );
+      });
+
+      refreshBtn.addEventListener('click', loadStatus);
+
+      loadStatus();
+    })();
+  </script>
+</body>
+</html>

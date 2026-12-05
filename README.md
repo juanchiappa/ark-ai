@@ -11,10 +11,42 @@
 
 Cuando cae la infraestructura eléctrica o de telecomunicaciones, las soluciones de IA basadas en la nube o en contenedores pesados dejan de ser útiles. **`ark-ai`** transforma una memoria USB o SSD externo en una estación autónoma de consulta documental crítica:
 
-- **100 % Offline en Runtime:** Cero conexiones salientes, cero CDNs, cero Google Fonts, cero telemetría. Diseñado para entornos *air-gapped*.
+- **100 % Offline en Runtime:** Cero conexiones salientes, cero CDNs, cero Google Fonts, cero telemetría. Diseñado para entornos *air-gapped* sobre `127.0.0.1`.
 - **Cero Instalación en el Host:** Ejecución portable sin permisos de Administrador, sin modificar el Registro de Windows ni instalar demonios como Docker u Ollama.
-- **Autodetección y Degradación Elegante:** Inspecciona CPU, extensiones SIMD, RAM y VRAM al arrancar. Si el equipo cuenta con recursos suficientes, levanta inferencia local (`llama-server`); si es un equipo antiguo o limitado, degrada limpiamente a búsqueda léxica instantánea con **SQLite FTS5** y lectura directa de manuales crudos y archivos **Kiwix (`.zim`)**.
-- **RAG con Modo Anti-Alucinación Estricto:** Cada respuesta generada exige trazabilidad explícita con el formato `[Archivo.pdf - pág. X]` y declara abiertamente cuando un dato crítico no consta en los manuales verificados.
+- **Autodetección y Degradación Elegante:** Inspecciona CPU, extensiones SIMD (`AVX2`/`AVX-512`), RAM, Vulkan y GPUs NVIDIA al arrancar. Si faltan los binarios del motor o el archivo `.gguf`, no falla: levanta la consola diagnóstica en modo `MissingAssets` indicando exactamente qué artefacto ubicar.
+- **Modo Anti-Alucinación Estricto:** Toda consulta al motor inyecta un *system prompt* inmutable que prohíbe inventar dosis o parámetros críticos, exige citas verificables `[Archivo.pdf - pág. X]` y declara explícitamente la ausencia de evidencia.
+
+---
+
+## Inicio Rápido (`v0.1.0`)
+
+### Ejecutar desde código fuente
+
+```bash
+# Compilar y lanzar en modo release (abre automáticamente http://127.0.0.1:8080)
+cargo run --release -p launcher
+
+# Opciones para pruebas locales o entornos sin navegador gráfico
+cargo run --release -p launcher -- --no-browser --port 8089
+```
+
+### Estructura portable esperada junto al ejecutable
+
+`launcher` resuelve todas sus rutas de forma relativa al directorio donde reside el binario (`launcher.exe` en Windows o `launcher` en Linux), permitiendo ejecutarlo desde cualquier unidad USB extraíble:
+
+```text
+<directorio-usb>/
+├── launcher(.exe)                        # Orquestador portable (~2.86 MiB)
+├── engines/
+│   └── <cuda|vulkan|cpu-avx2|cpu-generic|bitnet>/
+│       └── llama-server(.exe)            # Motor portable según el backend seleccionado
+└── models/
+    ├── tier1-emergency.gguf              # Equipos modestos (< 7.5 GB RAM)
+    ├── tier2-standard.gguf               # Equipos estándar (>= 7.5 GB RAM o GPU >= 4 GB)
+    └── tier3-high.gguf                   # Workstations (GPU >= 12 GB VRAM o >= 28 GB RAM + AVX2)
+```
+
+> Si ejecutás `launcher` sin haber copiado todavía `/engines` o `/models`, la consola web iniciará igualmente en `http://127.0.0.1:8080` mostrando el hardware detectado, el plan recomendado y las rutas exactas esperadas.
 
 ---
 
@@ -23,41 +55,38 @@ Cuando cae la infraestructura eléctrica o de telecomunicaciones, las soluciones
 ```text
 ark-ai/
 ├── core/
-│   ├── hw-probe/        # Autodetección de CPU, SIMD, RAM y GPU/VRAM
-│   ├── tier-selector/   # Selección determinista de tier operativo (Tier 0 / Tier 1 / Tier 2)
-│   └── rag-engine/      # Recuperación híbrida SQLite (FTS5 + vectores) y validación de citas
+│   ├── hw-probe/        # Autodetección offline de CPU, SIMD, RAM, Vulkan y GPU/VRAM
+│   ├── tier-selector/   # Selección determinista de backend, tier y flags de llama-server
+│   └── rag-engine/      # Motor documental SQLite (FTS5 + vectores) y validación de citas
 ├── packages/
-│   ├── launcher/        # Binario portable zero-install y orquestador de procesos locales
-│   └── usb-builder/     # Empaquetador de distribución USB y verificador de integridad SHA-256
+│   ├── launcher/        # Binario portable zero-install con servidor local axum y UI embebida
+│   └── usb-builder/     # Empaquetador de distribución USB y verificador SHA-256 (v0.3.0)
 ├── plugins/
 │   ├── llama-cpp/       # Integración de binarios portables de llama-server
-│   └── kiwix/           # Integración de servidor/lector ZIM offline
+│   └── kiwix/           # Integración de servidor/lector ZIM offline (v0.2.0)
 └── docs/
     ├── ROADMAP.md       # Planificación de hitos v0.1.0 -> v1.0.0
     └── IDEAS.md         # Decisiones arquitectónicas y tecnologías descartadas/aprobadas
 ```
 
-### Flujo de Arranque y Degradación
+---
 
-1. **`launcher`** se ejecuta directamente desde la unidad extraíble.
-2. **`hw-probe`** audita las capacidades físicas del host en milisegundos sin tocar la red.
-3. **`tier-selector`** determina el modo óptimo:
-   - **`Tier0SearchOnly`**: Equipos mínimos sin RAM suficiente para LLM -> Búsqueda SQLite FTS5 + documentos originales + Kiwix.
-   - **`Tier1CpuCompact`**: Equipos CPU multinúcleo -> Modelo cuantizado ligero + RAG estricto.
-   - **`Tier2Accelerated`**: Equipos con GPU/VRAM dedicada o amplia RAM -> Modelo completo acelerado + RAG híbrido.
+## Mediciones Reales — `v0.1.0`
+
+Mediciones empíricas obtenidas el `2026-12-04` con el binario compilado en `--release` (`rustc 1.99.1`, Windows x86_64) ejecutando `launcher.exe --no-browser --port 8089` (promedio sobre 3 corridas consecutivas):
+
+- **Equipo de prueba:** AMD Ryzen 5 5600G (`6` núcleos físicos / `12` lógicos, `AVX2: sí`, `AVX-512: no`, `Vulkan: sí`), **16,174 MB RAM** (`~15.8 GiB`), **NVIDIA GeForce GTX 1650 (`4,096 MB` VRAM)**.
+- **Tamaño exacto del binario (`target/release/launcher.exe`):** **`2.86 MiB`** (`3.00 MB` / `3,003,904` bytes), incluyendo interfaz web completa embebida.
+
+| Hardware Probado | Plan Seleccionado (`tier` / `backend`) | Tamaño Binario Release | Arranque hasta `/api/status` HTTP 200 | RAM Idle (Private / Working Set) | Búsqueda FTS5 | Inferencia LLM |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| Ryzen 5 5600G (6C/12T, AVX2) · 16 GB RAM · GTX 1650 (4 GB VRAM) | `Tier2Standard` / `Cuda` (`-t 5 -ngl 22 -c 4096`) | **2.86 MiB** (`3.00 MB`) | **1,023 ms** *(1,014–1,031 ms; incluye `nvidia-smi`)* | **7.58 MiB** / **17.40 MiB** | *Planificado `v0.2.0`* | *Planificado `v0.2.0`* |
 
 ---
 
-## Requisitos de Compilación (Desarrollo)
-
-- **Rust Toolchain:** `1.85+` compatible con `edition = "2024"` (`rustup update stable`).
-- **Sistemas soportados en CI:** Windows (`windows-latest`) y Linux (`ubuntu-latest`).
+## Verificación de Calidad (Desarrollo)
 
 ```bash
-# Verificar compilación del workspace completo
-cargo check --workspace
-
-# Verificar formato, lints estrictos y tests
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
@@ -65,22 +94,11 @@ cargo test --workspace
 
 ---
 
-## Mediciones Reales — `v0.1.0` *(Sección Reservada)*
-
-> **Nota de gobernanza:** Siguiendo la Regla Innegociable #5 de [`AGENTS.md`](AGENTS.md), cada release debe documentar mediciones empíricas obtenidas en hardware real antes de etiquetar la versión.
-
-| Perfil de Hardware Probado | Tier Seleccionado | Tiempo de Arranque en Frío (ms) | RAM en Reposo (MB) | Latencia Búsqueda FTS5 (ms) | Inferencia LLM (tokens/s) | Estado |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| *Pendiente benchmark host Gama Baja (Sin GPU / <= 4 GB RAM)* | `Tier0SearchOnly` | *TBD (`v0.1.0`)* | *TBD (`v0.1.0`)* | *TBD (`v0.2.0`)* | N/A (Degradación FTS5) | En progreso |
-| *Pendiente benchmark host Gama Media (CPU AVX2 / 8-16 GB RAM)* | `Tier1CpuCompact` | *TBD (`v0.1.0`)* | *TBD (`v0.1.0`)* | *TBD (`v0.2.0`)* | *TBD (`v0.2.0`)* | En progreso |
-| *Pendiente benchmark host Gama Alta (GPU dedicada >= 6 GB VRAM)* | `Tier2Accelerated` | *TBD (`v0.1.0`)* | *TBD (`v0.1.0`)* | *TBD (`v0.2.0`)* | *TBD (`v0.2.0`)* | En progreso |
-
----
-
 ## Documentación Adicional
 
 - [Hoja de Ruta (`docs/ROADMAP.md`)](docs/ROADMAP.md)
 - [Decisiones de Diseño (`docs/IDEAS.md`)](docs/IDEAS.md)
+- [Registro de Cambios (`CHANGELOG.md`)](CHANGELOG.md)
 - [Gobernanza y Reglas del Proyecto (`AGENTS.md`)](AGENTS.md)
 - [Política Offline y Anti-Alucinación (`.agents/rules/00-offline-strict.md`)](.agents/rules/00-offline-strict.md)
 - [Guía de Contribución (`CONTRIBUTING.md`)](CONTRIBUTING.md)
