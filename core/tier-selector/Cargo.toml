@@ -4,10 +4,8 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
-description = "Selección determinista del perfil de ejecución y degradación elegante para ark-ai"
+description = "Selección determinista de backend, modelo y flags de inferencia para ark-ai"
 
 [dependencies]
-anyhow.workspace = true
-hw-probe.workspace = true
+hw-probe = { path = "../hw-probe" }
 serde.workspace = true
-tracing.workspace = true

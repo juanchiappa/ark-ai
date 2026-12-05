@@ -2,19 +2,21 @@
 
 use anyhow::Result;
 use hw_probe::probe_hardware;
-use tier_selector::select_tier;
+use tier_selector::select_execution_plan;
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let profile = probe_hardware();
-    let tier = select_tier(&profile);
+    let plan = select_execution_plan(&profile);
     println!(
-        "ark-ai v{} inicializado en modo offline (núcleos={}/{}, RAM={} MB, tier={:?})",
+        "ark-ai v{} inicializado en modo offline | tier={:?} | backend={:?} | modelo={} | ngl={} | hilos={} | motivo: {}",
         env!("CARGO_PKG_VERSION"),
-        profile.physical_cores,
-        profile.logical_cores,
-        profile.total_ram_mb,
-        tier
+        plan.tier,
+        plan.backend,
+        plan.recommended_model,
+        plan.gpu_layers,
+        plan.threads,
+        plan.reason
     );
     Ok(())
 }
