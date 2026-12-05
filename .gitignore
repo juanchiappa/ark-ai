@@ -1,0 +1,18 @@
+# Build artifacts & debug symbols
+/target
+*.pdb
+
+# Environment & OS metadata
+.env
+.DS_Store
+
+# Portable bundle & offline runtime assets
+/dist/
+/models/*.gguf
+/biblioteca/
+/kiwix/*.zim
+
+# Local SQLite databases & WAL files
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm

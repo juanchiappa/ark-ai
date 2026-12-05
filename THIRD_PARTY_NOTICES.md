@@ -1,0 +1,27 @@
+# Avisos de Software de Terceros (`THIRD_PARTY_NOTICES.md`)
+
+`ark-ai` se distribuye bajo la licencia **Apache License 2.0**. A continuación se registran las dependencias principales del workspace Rust y los componentes portables previstos en la arquitectura.
+
+---
+
+## Crates de Rust (Workspace Dependencies)
+
+| Crate | Licencia | Uso en `ark-ai` |
+| :--- | :--- | :--- |
+| `anyhow` | MIT OR Apache-2.0 | Manejo ergonómico de errores con contexto en binarios y librerías internas. |
+| `serde` | MIT OR Apache-2.0 | Serialización y deserialización tipada de perfiles de hardware, configuración y citas. |
+| `serde_json` | MIT OR Apache-2.0 | Intercambio estructurado JSON local entre componentes e informes diagnósticos. |
+| `tokio` | MIT | Runtime asíncrono para orquestación de procesos locales e I/O sin bloqueo. |
+| `tracing` | MIT | Instrumentación estructurada y diagnóstico local offline. |
+
+---
+
+## Componentes Externos Portables (Plugins Planificados)
+
+Los binarios o contenidos empaquetados en distribuciones futuras mediante `usb-builder` conservarán íntegros sus avisos de copyright y licencias originales dentro del directorio `/dist/`:
+
+- **`llama.cpp` (`llama-server`)** — Licencia MIT (Georgi Gerganov y colaboradores).
+- **Kiwix (`kiwix-tools` / `kiwix-serve`)** — Licencia GPLv3+ (distribuido como binario externo desacoplado invocado por proceso independiente; revisar compatibilidad de empaquetado al generar distribuciones completas).
+- **SQLite** — Dominio Público.
+
+> Nota: Este archivo se actualizará en cada release (`v0.1.0+`) conforme se incorporen nuevas dependencias al árbol `Cargo.lock` o binarios auxiliares en `plugins/`.
