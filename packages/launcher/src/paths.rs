@@ -91,6 +91,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     fn resolves_windows_usb_portable_paths_correctly() {
         let exe = Path::new(r"E:\ark-ai\launcher.exe");
         let base_dir = resolve_base_dir_from_exe(exe).unwrap();
@@ -116,25 +117,45 @@ mod tests {
 
     #[test]
     fn resolves_linux_mount_portable_paths_correctly() {
-        let exe = Path::new("/mnt/usb_survival/ark-ai/launcher");
-        let base_dir = resolve_base_dir_from_exe(exe).unwrap();
+        let mount_root = PathBuf::from("/mnt/usb_survival/ark-ai");
+        let exe = mount_root.join("launcher");
+        let base_dir = resolve_base_dir_from_exe(&exe).unwrap();
         let plan = sample_plan(ComputeBackend::BitNet, "tier1-emergency.gguf");
 
         let paths = resolve_runtime_paths_for_os(&base_dir, &plan, false);
 
-        assert_eq!(paths.base_dir, PathBuf::from("/mnt/usb_survival/ark-ai"));
+        assert_eq!(paths.base_dir, mount_root);
         assert_eq!(
             paths.engine_binary,
-            PathBuf::from("/mnt/usb_survival/ark-ai")
+            mount_root
                 .join("engines")
                 .join("bitnet")
                 .join("llama-server")
         );
         assert_eq!(
             paths.model_file,
-            PathBuf::from("/mnt/usb_survival/ark-ai")
-                .join("models")
-                .join("tier1-emergency.gguf")
+            mount_root.join("models").join("tier1-emergency.gguf")
+        );
+    }
+
+    #[test]
+    fn selects_exe_suffix_when_targeting_windows_cross_platform() {
+        let base_dir = PathBuf::from("portable_kit");
+        let plan = sample_plan(ComputeBackend::Vulkan, "tier2-standard.gguf");
+
+        let win_paths = resolve_runtime_paths_for_os(&base_dir, &plan, true);
+        let unix_paths = resolve_runtime_paths_for_os(&base_dir, &plan, false);
+
+        assert_eq!(
+            win_paths.engine_binary,
+            base_dir
+                .join("engines")
+                .join("vulkan")
+                .join("llama-server.exe")
+        );
+        assert_eq!(
+            unix_paths.engine_binary,
+            base_dir.join("engines").join("vulkan").join("llama-server")
         );
     }
 }

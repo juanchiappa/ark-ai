@@ -7,6 +7,5 @@ authors.workspace = true
 description = "Autodetección offline de CPU, RAM, VRAM, SIMD y Vulkan para ark-ai"
 
 [dependencies]
-anyhow.workspace = true
 serde.workspace = true
 sysinfo = "0.33"
