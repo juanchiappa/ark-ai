@@ -16,7 +16,9 @@ pub enum RuntimeTier {
 
 /// Selecciona el tier recomendado a partir del perfil de hardware detectado.
 pub fn select_tier(profile: &HardwareProfile) -> RuntimeTier {
-    if profile.available_vram_mb.unwrap_or(0) >= 6_144 || profile.total_ram_mb >= 16_384 {
+    let max_vram_mb = profile.gpus.iter().map(|g| g.vram_mb).max().unwrap_or(0);
+
+    if max_vram_mb >= 6_144 || profile.total_ram_mb >= 16_384 {
         RuntimeTier::Tier2Accelerated
     } else if profile.total_ram_mb >= 6_144 && profile.logical_cores >= 4 {
         RuntimeTier::Tier1CpuCompact
@@ -32,9 +34,14 @@ mod tests {
     #[test]
     fn degrades_gracefully_to_search_only_on_minimal_hardware() {
         let low_hw = HardwareProfile {
-            logical_cores: 2,
             total_ram_mb: 2_048,
-            available_vram_mb: None,
+            available_ram_mb: 1_024,
+            physical_cores: 2,
+            logical_cores: 2,
+            has_avx2: false,
+            has_avx512: false,
+            has_vulkan: false,
+            gpus: Vec::new(),
         };
         assert_eq!(select_tier(&low_hw), RuntimeTier::Tier0SearchOnly);
     }

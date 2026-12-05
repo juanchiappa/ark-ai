@@ -13,6 +13,7 @@
 | `serde_json` | MIT OR Apache-2.0 | Intercambio estructurado JSON local entre componentes e informes diagnósticos. |
 | `tokio` | MIT | Runtime asíncrono para orquestación de procesos locales e I/O sin bloqueo. |
 | `tracing` | MIT | Instrumentación estructurada y diagnóstico local offline. |
+| `sysinfo` | MIT | Inspección local multiplataforma de memoria RAM y núcleos de CPU (`hw-probe`). |
 
 ---
 
