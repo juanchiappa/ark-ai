@@ -17,6 +17,9 @@
 | `sysinfo` | MIT | Inspección local multiplataforma de memoria RAM y núcleos de CPU (`hw-probe`). |
 | `axum` | MIT | Servidor HTTP local (`127.0.0.1`) para interfaz embebida y API diagnóstica (`launcher`). |
 | `reqwest` | MIT OR Apache-2.0 | Cliente HTTP minimalista (`default-features = false`) exclusivamente hacia loopback `127.0.0.1` (`launcher`). |
+| `rusqlite` | MIT | Motor SQLite + FTS5 compilado de forma estática (`bundled`) sin depender de librerías del host (`rag-engine`). |
+| `sha2` | MIT OR Apache-2.0 | Cálculo criptográfico SHA-256 para deduplicación e integridad documental (`rag-engine`). |
+| `lopdf` | MIT | Extracción local en Rust puro de texto página por página en manuales PDF (`rag-engine`). |
 
 ---
 
