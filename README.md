@@ -12,13 +12,14 @@
 Cuando cae la infraestructura eléctrica o de telecomunicaciones, las soluciones de IA basadas en la nube o en contenedores pesados dejan de ser útiles. **`ark-ai`** transforma una memoria USB o SSD externo en una estación autónoma de consulta documental crítica:
 
 - **100 % Offline en Runtime:** Cero conexiones salientes, cero CDNs, cero Google Fonts, cero telemetría. Diseñado para entornos *air-gapped* sobre `127.0.0.1`.
-- **Cero Instalación en el Host:** Ejecución portable sin permisos de Administrador, sin modificar el Registro de Windows ni instalar demonios como Docker u Ollama.
-- **Autodetección y Degradación Elegante:** Inspecciona CPU, extensiones SIMD (`AVX2`/`AVX-512`), RAM, Vulkan y GPUs NVIDIA al arrancar. Si faltan los binarios del motor o el archivo `.gguf`, no falla: levanta la consola diagnóstica en modo `MissingAssets` indicando exactamente qué artefacto ubicar.
-- **Modo Anti-Alucinación Estricto:** Toda consulta al motor inyecta un *system prompt* inmutable que prohíbe inventar dosis o parámetros críticos, exige citas verificables `[Archivo.pdf - pág. X]` y declara explícitamente la ausencia de evidencia.
+- **Cero Instalación en el Host:** Ejecución portable sin permisos de Administrador, sin modificar el Registro de Windows ni depender de `sqlite3.dll` / `libsqlite3.so` externas (`rusqlite` compilado en modo `bundled`).
+- **Degradación Elegante Real (Con o Sin IA):**
+  - **Búsqueda Instantánea (Sin IA):** Búsqueda léxica **SQLite FTS5** tolerante a tildes en español (`~1.14 ms` de latencia) que funciona siempre que exista `knowledge.sqlite`, incluso sin GPU ni modelo `.gguf`.
+  - **Chat con Biblioteca (RAG):** Si están presentes `llama-server` y el modelo `.gguf` recomendado para el hardware detectado, inyecta evidencia verificada y exige citas exactas `[Archivo.pdf - pág. X]`.
 
 ---
 
-## Inicio Rápido (`v0.1.0`)
+## Inicio Rápido (`v0.2.0`)
 
 ### Ejecutar desde código fuente
 
@@ -36,7 +37,12 @@ cargo run --release -p launcher -- --no-browser --port 8089
 
 ```text
 <directorio-usb>/
-├── launcher(.exe)                        # Orquestador portable (~2.86 MiB)
+├── launcher(.exe)                        # Orquestador portable + SQLite FTS5 embebido (~4.58 MiB)
+├── rag/
+│   └── knowledge.sqlite                  # Índice documental unificado SQLite + FTS5
+├── biblioteca/                           # Manuales fuente crudos (.pdf, .md, .txt)
+│   ├── salud/
+│   └── energia/
 ├── engines/
 │   └── <cuda|vulkan|cpu-avx2|cpu-generic|bitnet>/
 │       └── llama-server(.exe)            # Motor portable según el backend seleccionado
@@ -46,7 +52,7 @@ cargo run --release -p launcher -- --no-browser --port 8089
     └── tier3-high.gguf                   # Workstations (GPU >= 12 GB VRAM o >= 28 GB RAM + AVX2)
 ```
 
-> Si ejecutás `launcher` sin haber copiado todavía `/engines` o `/models`, la consola web iniciará igualmente en `http://127.0.0.1:8080` mostrando el hardware detectado, el plan recomendado y las rutas exactas esperadas.
+> Si ejecutás `launcher` sin haber copiado `/engines` o `/models`, la pestaña **Búsqueda Instantánea (Sin IA)** continuará operativa sobre `/rag/knowledge.sqlite` y el panel superior indicará las rutas exactas faltantes (`MissingAssets` / `MissingDb`).
 
 ---
 
@@ -57,13 +63,13 @@ ark-ai/
 ├── core/
 │   ├── hw-probe/        # Autodetección offline de CPU, SIMD, RAM, Vulkan y GPU/VRAM
 │   ├── tier-selector/   # Selección determinista de backend, tier y flags de llama-server
-│   └── rag-engine/      # Motor documental SQLite (FTS5 + vectores) y validación de citas
+│   └── rag-engine/      # Indexador/buscador SQLite FTS5 bundled (PDF/MD/TXT, SHA-256 y citas)
 ├── packages/
-│   ├── launcher/        # Binario portable zero-install con servidor local axum y UI embebida
+│   ├── launcher/        # Servidor local axum (/api/status, /api/search, /api/chat) + UI dual
 │   └── usb-builder/     # Empaquetador de distribución USB y verificador SHA-256 (v0.3.0)
 ├── plugins/
 │   ├── llama-cpp/       # Integración de binarios portables de llama-server
-│   └── kiwix/           # Integración de servidor/lector ZIM offline (v0.2.0)
+│   └── kiwix/           # Integración opcional de servidor/lector ZIM offline (v0.3.0)
 └── docs/
     ├── ROADMAP.md       # Planificación de hitos v0.1.0 -> v1.0.0
     └── IDEAS.md         # Decisiones arquitectónicas y tecnologías descartadas/aprobadas
@@ -71,16 +77,18 @@ ark-ai/
 
 ---
 
-## Mediciones Reales — `v0.1.0`
+## Mediciones Reales — `v0.2.0`
 
-Mediciones empíricas obtenidas el `2026-12-04` con el binario compilado en `--release` (`rustc 1.99.1`, Windows x86_64) ejecutando `launcher.exe --no-browser --port 8089` (promedio sobre 3 corridas consecutivas):
+Mediciones empíricas obtenidas el `2026-12-06` con `target/release/launcher.exe` (`rustc 1.99.1`, Windows x86_64) ejecutando `launcher.exe --no-browser --port 8089` con una base `rag/knowledge.sqlite` activa (`25` documentos / `109` chunks indexados):
 
-- **Equipo de prueba:** AMD Ryzen 5 5600G (`6` núcleos físicos / `12` lógicos, `AVX2: sí`, `AVX-512: no`, `Vulkan: sí`), **16,174 MB RAM** (`~15.8 GiB`), **NVIDIA GeForce GTX 1650 (`4,096 MB` VRAM)**.
-- **Tamaño exacto del binario (`target/release/launcher.exe`):** **`2.86 MiB`** (`3.00 MB` / `3,003,904` bytes), incluyendo interfaz web completa embebida.
+- **Equipo de prueba:** AMD Ryzen 5 5600G (`6` núcleos físicos / `12` lógicos, `AVX2: sí`, `AVX-512: no`, `Vulkan: sí`), **16,174 MB RAM**, **NVIDIA GeForce GTX 1650 (`4,096 MB` VRAM)**.
+- **Tamaño exacto del binario (`target/release/launcher.exe`):** **`4.58 MiB`** (`4.80 MB` / `4,804,096` bytes), con SQLite + FTS5 (`bundled`), extractor PDF (`lopdf`), SHA-256 y UI web dual compilados estáticamente.
+- **Latencia HTTP + SQLite FTS5 (`GET /api/search?q=potabilizacion%20agua&limit=6`):** **`1.14 ms`** promedio sobre 3 corridas (`2.18 ms` primera consulta en frío, `0.71 ms` segunda, `0.52 ms` tercera; incluye deserialización JSON y ranking `BM25` sin tildes devolviendo `[OMS_Agua_Emergencias.pdf - pág. 14]`).
 
-| Hardware Probado | Plan Seleccionado (`tier` / `backend`) | Tamaño Binario Release | Arranque hasta `/api/status` HTTP 200 | RAM Idle (Private / Working Set) | Búsqueda FTS5 | Inferencia LLM |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| Ryzen 5 5600G (6C/12T, AVX2) · 16 GB RAM · GTX 1650 (4 GB VRAM) | `Tier2Standard` / `Cuda` (`-t 5 -ngl 22 -c 4096`) | **2.86 MiB** (`3.00 MB`) | **1,023 ms** *(1,014–1,031 ms; incluye `nvidia-smi`)* | **7.58 MiB** / **17.40 MiB** | *Planificado `v0.2.0`* | *Planificado `v0.2.0`* |
+| Versión | Hardware Probado | Tamaño Binario Release | Arranque a `/api/status` HTTP 200 | RAM Idle (Private / Working Set) | Latencia `GET /api/search` (FTS5) | Estado RAG |
+| :---: | :--- | :---: | :---: | :---: | :---: | :---: |
+| **`v0.2.0`** | Ryzen 5 5600G · 16 GB RAM · GTX 1650 (4 GB) | **4.58 MiB** (`4.80 MB`) | **1,196 ms** *(con apertura SQLite + `nvidia-smi`)* | **7.81 MiB** / **21.27 MiB** *(con DB cargada)* | **1.14 ms** *(2.18 / 0.71 / 0.52 ms)* | `Ready` (`FTS5` + citas activas) |
+| `v0.1.0` | Ryzen 5 5600G · 16 GB RAM · GTX 1650 (4 GB) | 2.86 MiB (`3.00 MB`) | 1,023 ms *(incluye `nvidia-smi`)* | 7.58 MiB / 17.40 MiB | N/A | N/A |
 
 ---
 
