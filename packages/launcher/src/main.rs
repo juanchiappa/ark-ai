@@ -17,7 +17,7 @@ use tokio::net::TcpListener;
 use crate::cli::parse_cli_args;
 use crate::engine::EngineSupervisor;
 use crate::paths::resolve_runtime_paths;
-use crate::server::{AppState, build_router};
+use crate::server::{AppState, build_router, open_rag_or_degrade};
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -44,7 +44,14 @@ async fn main() -> Result<()> {
     );
 
     let supervisor = EngineSupervisor::spawn_or_degrade(&runtime_paths, &plan);
-    let state = Arc::new(AppState::new(hardware, plan, supervisor)?);
+    let (knowledge_base, rag_status) = open_rag_or_degrade(&runtime_paths.knowledge_db_path);
+    let state = Arc::new(AppState::new(
+        hardware,
+        plan,
+        supervisor,
+        knowledge_base,
+        rag_status,
+    )?);
     let app = build_router(Arc::clone(&state));
 
     let bind_addr = SocketAddr::from(([127, 0, 0, 1], cli.port));

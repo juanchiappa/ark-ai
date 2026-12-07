@@ -158,6 +158,8 @@ mod tests {
                 .join("cuda")
                 .join("llama-server.exe"),
             model_file: fake_base.join("models").join("tier2-standard.gguf"),
+            knowledge_db_path: fake_base.join("rag").join("knowledge.sqlite"),
+            biblioteca_dir: fake_base.join("biblioteca"),
         };
         let plan = ExecutionPlan {
             backend: ComputeBackend::Cuda,

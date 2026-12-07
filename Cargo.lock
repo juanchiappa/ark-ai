@@ -677,6 +677,7 @@ dependencies = [
  "anyhow",
  "axum",
  "hw-probe",
+ "rag-engine",
  "reqwest",
  "serde",
  "serde_json",

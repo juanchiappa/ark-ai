@@ -5,12 +5,14 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use tier_selector::{ComputeBackend, ExecutionPlan};
 
-/// Rutas esperadas en el medio portable para iniciar la inferencia local.
+/// Rutas esperadas en el medio portable para inferencia local y biblioteca RAG.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuntimePaths {
     pub base_dir: PathBuf,
     pub engine_binary: PathBuf,
     pub model_file: PathBuf,
+    pub knowledge_db_path: PathBuf,
+    pub biblioteca_dir: PathBuf,
 }
 
 /// Nombre canónico del subdirectorio de motor dentro de `<base_dir>/engines/`.
@@ -34,7 +36,8 @@ pub fn resolve_base_dir_from_exe(exe_path: &Path) -> Result<PathBuf> {
     })
 }
 
-/// Construye las rutas portables del binario `llama-server` y del archivo `.gguf` para un SO dado.
+/// Construye las rutas portables del binario `llama-server`, el archivo `.gguf`,
+/// la base `rag/knowledge.sqlite` y la carpeta `biblioteca/` para un SO dado.
 pub fn resolve_runtime_paths_for_os(
     base_dir: &Path,
     plan: &ExecutionPlan,
@@ -52,11 +55,15 @@ pub fn resolve_runtime_paths_for_os(
         .join(binary_name);
 
     let model_file = base_dir.join("models").join(&plan.recommended_model);
+    let knowledge_db_path = base_dir.join("rag").join("knowledge.sqlite");
+    let biblioteca_dir = base_dir.join("biblioteca");
 
     RuntimePaths {
         base_dir: base_dir.to_path_buf(),
         engine_binary,
         model_file,
+        knowledge_db_path,
+        biblioteca_dir,
     }
 }
 
@@ -99,20 +106,24 @@ mod tests {
 
         let paths = resolve_runtime_paths_for_os(&base_dir, &plan, true);
 
-        assert_eq!(paths.base_dir, PathBuf::from(r"E:\ark-ai"));
+        let expected_base = PathBuf::from(r"E:\ark-ai");
+        assert_eq!(paths.base_dir, expected_base);
         assert_eq!(
             paths.engine_binary,
-            PathBuf::from(r"E:\ark-ai")
+            expected_base
                 .join("engines")
                 .join("cuda")
                 .join("llama-server.exe")
         );
         assert_eq!(
             paths.model_file,
-            PathBuf::from(r"E:\ark-ai")
-                .join("models")
-                .join("tier2-standard.gguf")
+            expected_base.join("models").join("tier2-standard.gguf")
         );
+        assert_eq!(
+            paths.knowledge_db_path,
+            expected_base.join("rag").join("knowledge.sqlite")
+        );
+        assert_eq!(paths.biblioteca_dir, expected_base.join("biblioteca"));
     }
 
     #[test]
@@ -136,6 +147,11 @@ mod tests {
             paths.model_file,
             mount_root.join("models").join("tier1-emergency.gguf")
         );
+        assert_eq!(
+            paths.knowledge_db_path,
+            mount_root.join("rag").join("knowledge.sqlite")
+        );
+        assert_eq!(paths.biblioteca_dir, mount_root.join("biblioteca"));
     }
 
     #[test]
@@ -157,5 +173,10 @@ mod tests {
             unix_paths.engine_binary,
             base_dir.join("engines").join("vulkan").join("llama-server")
         );
+        assert_eq!(
+            unix_paths.knowledge_db_path,
+            base_dir.join("rag").join("knowledge.sqlite")
+        );
+        assert_eq!(unix_paths.biblioteca_dir, base_dir.join("biblioteca"));
     }
 }
