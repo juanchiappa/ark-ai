@@ -1,0 +1,110 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build Release (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: linux-x86_64
+          - os: windows-latest
+            platform: windows-x86_64
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release binaries
+        run: cargo build --release -p launcher -p usb-builder
+
+      - name: Package Linux archive (.tar.gz)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          STAGE="ark-ai-${GITHUB_REF_NAME}-linux-x86_64"
+          mkdir -p "${STAGE}/docs" dist
+          cp target/release/launcher "${STAGE}/"
+          cp target/release/usb-builder "${STAGE}/"
+          chmod +x "${STAGE}/launcher" "${STAGE}/usb-builder"
+          cp LICENSE README.md THIRD_PARTY_NOTICES.md "${STAGE}/"
+          cp docs/manifest.example.toml "${STAGE}/docs/"
+          tar -czvf "dist/${STAGE}.tar.gz" "${STAGE}"
+
+      - name: Package Windows archive (.zip)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = "ark-ai-$($env:GITHUB_REF_NAME)-windows-x86_64"
+          New-Item -ItemType Directory -Force -Path "$stage/docs", "dist" | Out-Null
+          Copy-Item "target/release/launcher.exe" "$stage/"
+          Copy-Item "target/release/usb-builder.exe" "$stage/"
+          Copy-Item "LICENSE", "README.md", "THIRD_PARTY_NOTICES.md" "$stage/"
+          Copy-Item "docs/manifest.example.toml" "$stage/docs/"
+          Compress-Archive -Path $stage -DestinationPath "dist/$stage.zip" -Force
+
+      - name: Upload platform release archive
+        uses: actions/upload-artifact@v5
+        with:
+          name: release-${{ matrix.platform }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Download all platform archives
+        uses: actions/download-artifact@v5
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release-assets
+          sha256sum *.tar.gz *.zip > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "${GITHUB_REF_NAME}" release-assets/* --clobber --repo "${GITHUB_REPOSITORY}"
+          else
+            gh release create "${GITHUB_REF_NAME}" release-assets/* \
+              --repo "${GITHUB_REPOSITORY}" \
+              --title "ark-ai ${GITHUB_REF_NAME}" \
+              --generate-notes
+          fi

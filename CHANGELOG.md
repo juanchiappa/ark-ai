@@ -6,6 +6,14 @@ El formato se basa en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-07
+
+### Added
+- **`packages/usb-builder` (`2.98 MiB` en `--release`):** CLI autónomo con subcomandos `index`, `pack` y `verify` para ensamblar distribuciones USB 100 % offline, validando artefactos fuente por `SHA-256` en streaming (`64 KiB`), indexando `biblioteca/` hacia `rag/knowledge.sqlite`, generando scripts plug-and-play (`INICIAR_WINDOWS.bat` con `CRLF` e `iniciar_linux.sh` con `LF` + `+x`) y emitiendo/verificando `CHECKSUMS.sha256` junto a una sonda de integridad SQLite FTS5.
+- **Plantilla de Manifiesto (`docs/manifest.example.toml`):** Configuración de referencia documentada para armar kits USB personalizados con motores `llama-server` y modelos `.gguf`.
+- **Pipeline Automático de Releases (`.github/workflows/release.yml`):** Construcción multiplataforma al publicar tags `v*` generando `ark-ai-<tag>-windows-x86_64.zip`, `ark-ai-<tag>-linux-x86_64.tar.gz` y `SHA256SUMS.txt` publicados automáticamente en GitHub Releases (más actualización a `actions/checkout@v5` en CI).
+- **Mediciones empíricas `v0.3.0`:** Registro en `README.md` del tamaño exacto del binario `usb-builder` (`2.98 MiB` / `3.12 MB`).
+
 ## [0.2.0] - 2026-12-06
 
 ### Added

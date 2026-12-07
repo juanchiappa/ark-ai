@@ -3,6 +3,7 @@
 > **Kit portable de IA y conocimiento de supervivencia 100 % offline en Rust, con autodetección de hardware y 0 % dependencias de red en runtime.**
 
 [![CI](https://github.com/JuanIgnacioChiappa/ark-ai/actions/workflows/ci.yml/badge.svg)](.github/workflows/ci.yml)
+[![Release](https://github.com/JuanIgnacioChiappa/ark-ai/actions/workflows/release.yml/badge.svg)](.github/workflows/release.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
 ---
@@ -13,15 +14,16 @@ Cuando cae la infraestructura eléctrica o de telecomunicaciones, las soluciones
 
 - **100 % Offline en Runtime:** Cero conexiones salientes, cero CDNs, cero Google Fonts, cero telemetría. Diseñado para entornos *air-gapped* sobre `127.0.0.1`.
 - **Cero Instalación en el Host:** Ejecución portable sin permisos de Administrador, sin modificar el Registro de Windows ni depender de `sqlite3.dll` / `libsqlite3.so` externas (`rusqlite` compilado en modo `bundled`).
+- **Integridad Criptográfica Verificable:** El empaquetador `usb-builder` genera `CHECKSUMS.sha256` sobre todos los artefactos y valida tanto los hashes `SHA-256` como la integridad de la base SQLite antes y durante el despliegue en campo.
 - **Degradación Elegante Real (Con o Sin IA):**
   - **Búsqueda Instantánea (Sin IA):** Búsqueda léxica **SQLite FTS5** tolerante a tildes en español (`~1.14 ms` de latencia) que funciona siempre que exista `knowledge.sqlite`, incluso sin GPU ni modelo `.gguf`.
   - **Chat con Biblioteca (RAG):** Si están presentes `llama-server` y el modelo `.gguf` recomendado para el hardware detectado, inyecta evidencia verificada y exige citas exactas `[Archivo.pdf - pág. X]`.
 
 ---
 
-## Inicio Rápido (`v0.2.0`)
+## Inicio Rápido (`v0.3.0`)
 
-### Ejecutar desde código fuente
+### Ejecutar el `launcher` desde código fuente
 
 ```bash
 # Compilar y lanzar en modo release (abre automáticamente http://127.0.0.1:8080)
@@ -31,13 +33,36 @@ cargo run --release -p launcher
 cargo run --release -p launcher -- --no-browser --port 8089
 ```
 
-### Estructura portable esperada junto al ejecutable
+---
 
-`launcher` resuelve todas sus rutas de forma relativa al directorio donde reside el binario (`launcher.exe` en Windows o `launcher` en Linux), permitiendo ejecutarlo desde cualquier unidad USB extraíble:
+## Armado del USB / SSD Portable (`usb-builder`)
+
+`usb-builder` automatiza la indexación documental, el copiado estructurado de motores/modelos, la creación de scripts plug-and-play y la verificación criptográfica `SHA-256`. Podés partir de la plantilla comentada en [`docs/manifest.example.toml`](docs/manifest.example.toml):
+
+```bash
+# 1. Indexar únicamente una carpeta de manuales (.pdf, .md, .txt) hacia SQLite FTS5
+cargo run --release -p usb-builder -- index \
+  --biblioteca ./biblioteca \
+  --db ./rag/knowledge.sqlite
+
+# 2. Ensamblar una distribución USB completa validando hashes SHA-256 de origen
+cargo run --release -p usb-builder -- pack \
+  --manifest docs/manifest.example.toml \
+  --out ./dist/ark-ai-usb
+
+# 3. Auditar en campo que ningún archivo del USB se haya corrompido (SHA-256 + sonda SQLite)
+cargo run --release -p usb-builder -- verify \
+  --dir ./dist/ark-ai-usb
+```
+
+### Estructura generada en la unidad USB
 
 ```text
 <directorio-usb>/
 ├── launcher(.exe)                        # Orquestador portable + SQLite FTS5 embebido (~4.58 MiB)
+├── INICIAR_WINDOWS.bat                   # Arranque plug-and-play en Windows (%~dp0launcher.exe)
+├── iniciar_linux.sh                      # Arranque plug-and-play en Linux (+x)
+├── CHECKSUMS.sha256                      # Manifiesto SHA-256 compatible con usb-builder verify y sha256sum -c
 ├── rag/
 │   └── knowledge.sqlite                  # Índice documental unificado SQLite + FTS5
 ├── biblioteca/                           # Manuales fuente crudos (.pdf, .md, .txt)
@@ -52,8 +77,6 @@ cargo run --release -p launcher -- --no-browser --port 8089
     └── tier3-high.gguf                   # Workstations (GPU >= 12 GB VRAM o >= 28 GB RAM + AVX2)
 ```
 
-> Si ejecutás `launcher` sin haber copiado `/engines` o `/models`, la pestaña **Búsqueda Instantánea (Sin IA)** continuará operativa sobre `/rag/knowledge.sqlite` y el panel superior indicará las rutas exactas faltantes (`MissingAssets` / `MissingDb`).
-
 ---
 
 ## Arquitectura del Workspace
@@ -66,29 +89,30 @@ ark-ai/
 │   └── rag-engine/      # Indexador/buscador SQLite FTS5 bundled (PDF/MD/TXT, SHA-256 y citas)
 ├── packages/
 │   ├── launcher/        # Servidor local axum (/api/status, /api/search, /api/chat) + UI dual
-│   └── usb-builder/     # Empaquetador de distribución USB y verificador SHA-256 (v0.3.0)
+│   └── usb-builder/     # CLI de indexación, empaquetado USB y auditoría SHA-256 (index/pack/verify)
 ├── plugins/
 │   ├── llama-cpp/       # Integración de binarios portables de llama-server
-│   └── kiwix/           # Integración opcional de servidor/lector ZIM offline (v0.3.0)
+│   └── kiwix/           # Integración opcional de servidor/lector ZIM offline
 └── docs/
-    ├── ROADMAP.md       # Planificación de hitos v0.1.0 -> v1.0.0
-    └── IDEAS.md         # Decisiones arquitectónicas y tecnologías descartadas/aprobadas
+    ├── manifest.example.toml # Plantilla declarativa para armar distribuciones USB
+    ├── ROADMAP.md            # Planificación de hitos v0.1.0 -> v1.0.0
+    └── IDEAS.md              # Decisiones arquitectónicas y tecnologías descartadas/aprobadas
 ```
 
 ---
 
-## Mediciones Reales — `v0.2.0`
+## Mediciones Reales (`v0.1.0` — `v0.3.0`)
 
-Mediciones empíricas obtenidas el `2026-12-06` con `target/release/launcher.exe` (`rustc 1.99.1`, Windows x86_64) ejecutando `launcher.exe --no-browser --port 8089` con una base `rag/knowledge.sqlite` activa (`25` documentos / `109` chunks indexados):
+Mediciones empíricas obtenidas sobre Windows x86_64 (`rustc 1.99.1`, **AMD Ryzen 5 5600G** `6C/12T` `AVX2`, **16,174 MB RAM**, **NVIDIA GeForce GTX 1650 `4,096 MB` VRAM**):
 
-- **Equipo de prueba:** AMD Ryzen 5 5600G (`6` núcleos físicos / `12` lógicos, `AVX2: sí`, `AVX-512: no`, `Vulkan: sí`), **16,174 MB RAM**, **NVIDIA GeForce GTX 1650 (`4,096 MB` VRAM)**.
-- **Tamaño exacto del binario (`target/release/launcher.exe`):** **`4.58 MiB`** (`4.80 MB` / `4,804,096` bytes), con SQLite + FTS5 (`bundled`), extractor PDF (`lopdf`), SHA-256 y UI web dual compilados estáticamente.
-- **Latencia HTTP + SQLite FTS5 (`GET /api/search?q=potabilizacion%20agua&limit=6`):** **`1.14 ms`** promedio sobre 3 corridas (`2.18 ms` primera consulta en frío, `0.71 ms` segunda, `0.52 ms` tercera; incluye deserialización JSON y ranking `BM25` sin tildes devolviendo `[OMS_Agua_Emergencias.pdf - pág. 14]`).
+- **`target/release/launcher.exe` (`v0.3.0`):** **`4.58 MiB`** (`4.80 MB` / `4,804,608` bytes).
+- **`target/release/usb-builder.exe` (`v0.3.0`):** **`2.98 MiB`** (`3.12 MB` / `3,121,664` bytes), con SQLite + FTS5 (`bundled`), extractor PDF (`lopdf`), streaming `SHA-256` y parser `TOML` integrados en un único binario sin dependencias externas.
 
-| Versión | Hardware Probado | Tamaño Binario Release | Arranque a `/api/status` HTTP 200 | RAM Idle (Private / Working Set) | Latencia `GET /api/search` (FTS5) | Estado RAG |
-| :---: | :--- | :---: | :---: | :---: | :---: | :---: |
-| **`v0.2.0`** | Ryzen 5 5600G · 16 GB RAM · GTX 1650 (4 GB) | **4.58 MiB** (`4.80 MB`) | **1,196 ms** *(con apertura SQLite + `nvidia-smi`)* | **7.81 MiB** / **21.27 MiB** *(con DB cargada)* | **1.14 ms** *(2.18 / 0.71 / 0.52 ms)* | `Ready` (`FTS5` + citas activas) |
-| `v0.1.0` | Ryzen 5 5600G · 16 GB RAM · GTX 1650 (4 GB) | 2.86 MiB (`3.00 MB`) | 1,023 ms *(incluye `nvidia-smi`)* | 7.58 MiB / 17.40 MiB | N/A | N/A |
+| Versión | Binarios Release (`launcher` / `usb-builder`) | Arranque `launcher` a HTTP 200 | RAM Idle `launcher` (Private / Working Set) | Latencia `GET /api/search` (FTS5) | Integridad USB |
+| :---: | :---: | :---: | :---: | :---: | :---: |
+| **`v0.3.0`** | **`4.58 MiB`** (`4.80 MB`) / **`2.98 MiB`** (`3.12 MB`) | **1,196 ms** *(con SQLite + `nvidia-smi`)* | **7.81 MiB** / **21.27 MiB** *(con DB activa)* | **1.14 ms** *(promedio 3 corridas)* | `CHECKSUMS.sha256` + sonda SQLite |
+| `v0.2.0` | `4.58 MiB` (`4.80 MB`) / *(stub)* | `1,196 ms` *(con SQLite + `nvidia-smi`)* | `7.81 MiB` / `21.27 MiB` *(con DB activa)* | `1.14 ms` *(2.18 / 0.71 / 0.52 ms)* | Deduplicación `SHA-256` en ingesta |
+| `v0.1.0` | `2.86 MiB` (`3.00 MB`) / *(stub)* | `1,023 ms` *(incluye `nvidia-smi`)* | `7.58 MiB` / `17.40 MiB` | N/A | N/A |
 
 ---
 
@@ -104,6 +128,7 @@ cargo test --workspace
 
 ## Documentación Adicional
 
+- [Plantilla de Manifiesto USB (`docs/manifest.example.toml`)](docs/manifest.example.toml)
 - [Hoja de Ruta (`docs/ROADMAP.md`)](docs/ROADMAP.md)
 - [Decisiones de Diseño (`docs/IDEAS.md`)](docs/IDEAS.md)
 - [Registro de Cambios (`CHANGELOG.md`)](CHANGELOG.md)

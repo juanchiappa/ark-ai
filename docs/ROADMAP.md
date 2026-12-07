@@ -32,8 +32,8 @@ Esta hoja de ruta define la evolución incremental de `ark-ai` desde su núcleo 
 
 **Objetivo:** Automatizar el armado reproducible de memorias USB auto-contenidas (indexando `biblioteca/` en `knowledge.sqlite`) y validar su integridad criptográfica y operativa en aislamiento físico total.
 
-- [ ] **`packages/usb-builder`**: CLI de empaquetado que ingesta `biblioteca/` hacia `rag/knowledge.sqlite` y estructura binarios, modelos `.gguf` y activos listos para copiar a USB/SSD externo.
-- [ ] Generación y verificación automática de manifiestos `SHA-256` para detectar corrupción en memorias flash degradadas antes y durante el uso en campo.
+- [x] **`packages/usb-builder`**: CLI de empaquetado (`index`, `pack`, `verify`) que ingesta `biblioteca/` hacia `rag/knowledge.sqlite`, genera scripts plug-and-play (`INICIAR_WINDOWS.bat` e `iniciar_linux.sh`) y estructura binarios, modelos `.gguf` y activos listos para copiar a USB/SSD externo (`docs/manifest.example.toml`).
+- [x] Generación y verificación automática de manifiestos `CHECKSUMS.sha256` y sonda de integridad SQLite para detectar corrupción en memorias flash degradadas antes y durante el uso en campo.
 - [ ] **`plugins/kiwix` *(opcional)***: Integración portable de `kiwix-serve` para consulta offline de enciclopedias `.zim` (Wikipedia médica, manuales técnicos).
 - [ ] Visor local directo de archivos crudos en `biblioteca/` y batería de pruebas en entornos *air-gapped* reales.
 
@@ -43,6 +43,7 @@ Esta hoja de ruta define la evolución incremental de `ark-ai` desde su núcleo 
 
 **Objetivo:** Primera versión de producción auditada para resiliencia civil, expediciones, zonas rurales y contingencias de infraestructura.
 
+- [x] Pipeline automatizado de Releases multiplataforma en GitHub Actions (`.github/workflows/release.yml` con artefactos Linux/Windows y `SHA256SUMS.txt`).
 - [ ] Estabilidad garantizada del formato de paquete USB y esquema SQLite de índices documentales (incluyendo evaluación opcional de búsqueda híbrida vectorial).
 - [ ] Soporte multiplataforma pulido en Windows x86_64 y Linux x86_64/ARM64 desde una misma estructura de unidad extraíble.
 - [ ] Manual de operador impreso/PDF incluido en la raíz del kit con guía rápida de verificación de integridad y resolución de fallos.
