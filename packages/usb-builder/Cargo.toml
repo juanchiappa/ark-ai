@@ -8,4 +8,7 @@ description = "Empaquetador y verificador SHA-256 de distribuciones USB offline 
 
 [dependencies]
 anyhow.workspace = true
-tokio.workspace = true
+rag-engine = { path = "../../core/rag-engine" }
+serde.workspace = true
+sha2 = "0.10"
+toml = "0.8"

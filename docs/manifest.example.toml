@@ -1,0 +1,62 @@
+# ==============================================================================
+# Plantilla de Manifiesto de Empaquetado USB — `ark-ai` (`usb-builder pack`)
+# ==============================================================================
+# Uso:
+#   cargo run --release -p usb-builder -- pack \
+#     --manifest docs/manifest.example.toml \
+#     --out ./dist/ark-ai-usb
+#
+# Verificación posterior de integridad (SHA-256 + SQLite FTS5):
+#   cargo run --release -p usb-builder -- verify --dir ./dist/ark-ai-usb
+#
+# Nota: Las rutas relativas se resuelven respecto al directorio donde se ubica
+# este archivo `.toml`. También se admiten rutas absolutas.
+# ==============================================================================
+
+# Ruta al ejecutable compilado de `packages/launcher` (`launcher.exe` en Windows o `launcher` en Linux).
+launcher_bin = "../target/release/launcher.exe"
+
+# (Opcional) Hash SHA-256 esperado (64 caracteres hex) para validar el binario de launcher antes de copiarlo.
+# launcher_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+# Directorio local con los manuales fuente verificados (.pdf, .md, .txt).
+# `usb-builder pack` copiará todos los documentos a `<out>/biblioteca/` y generará
+# automáticamente el índice `<out>/rag/knowledge.sqlite`.
+biblioteca_dir = "../biblioteca"
+
+# ------------------------------------------------------------------------------
+# Motores de Inferencia Portables (Opcional — lista `[[engines]]`)
+# ------------------------------------------------------------------------------
+# Cada entrada se copia en `<out>/engines/<backend>/<archivo>`.
+# Nombres de `backend` reconocidos automáticamente por `launcher`:
+#   - "cuda"        (GPUs NVIDIA con CUDA)
+#   - "vulkan"      (GPUs AMD / Intel / integradas con Vulkan)
+#   - "cpu-avx2"    (CPUs x86_64 modernas con instrucciones AVX2)
+#   - "cpu-generic" (CPUs antiguas sin AVX2)
+#   - "bitnet"      (Inferencia ultraligera para Tier 1 con AVX2)
+
+[[engines]]
+backend = "cuda"
+source = "../staging/engines/cuda/llama-server.exe"
+# target_filename = "llama-server.exe" # (Opcional) Renombrar el binario al copiarlo
+sha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+[[engines]]
+backend = "cpu-avx2"
+source = "../staging/engines/cpu-avx2/llama-server.exe"
+# Si se omite `sha256`, el archivo se copia sin validación previa y su hash real
+# queda registrado igualmente en `<out>/CHECKSUMS.sha256`.
+
+# ------------------------------------------------------------------------------
+# Modelos Cuantizados `.gguf` (Opcional — lista `[[models]]`)
+# ------------------------------------------------------------------------------
+# Cada modelo se copia en `<out>/models/<filename>`.
+# Nombres recomendados según el selector determinista de `tier-selector`:
+#   - "tier1-emergency.gguf" (Equipos modestos < 7.5 GB RAM)
+#   - "tier2-standard.gguf"  (Equipos estándar >= 7.5 GB RAM o GPU >= 4 GB VRAM)
+#   - "tier3-high.gguf"      (Workstations GPU >= 12 GB VRAM o >= 28 GB RAM + AVX2)
+
+[[models]]
+filename = "tier2-standard.gguf"
+source = "../staging/models/qwen2.5-3b-instruct-q4_k_m.gguf"
+sha256 = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
