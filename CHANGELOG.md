@@ -6,6 +6,16 @@ El formato se basa en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-07
+
+### Added
+- **Congelación de Esquema SQLite (`SCHEMA_VERSION = 1`):** `core/rag-engine` fija y valida `PRAGMA user_version = 1` en `knowledge.sqlite`, rechazando con mensajes claros bases con versiones incompatibles para proteger la integridad en despliegues de largo plazo.
+- **Soporte para Medios USB Protegidos contra Escritura (`open_read_only`):** Nueva API `KnowledgeBase::open_read_only` basada en `SQLITE_OPEN_READ_ONLY` adoptada por `packages/launcher` y `packages/usb-builder verify`, permitiendo operar desde pendrives o tarjetas SD en modo físico de solo lectura sin intentar migraciones ni escrituras en el medio.
+- **Documento de Entrega Arquitectónica (`docs/HANDOFF.md`):** Guía integral de arquitectura congelada en `v1.0.0`, contratos SQLite/HTTP/USB, protocolo de verificación *air-gapped*, disparo de releases y hoja de evolución para `v1.1.0+`.
+
+### Changed
+- **Estabilización General `v1.0.0`:** Auditoría de producción completada en los 5 crates del workspace confirmando 0 llamadas a `.unwrap()`, `.expect()` o `panic!` en código no-test y actualización de documentación oficial (`README.md`, `docs/ROADMAP.md`).
+
 ## [0.3.0] - 2026-12-07
 
 ### Added

@@ -260,10 +260,10 @@ pub fn run_verify(usb_dir: &Path) -> Result<VerifyReport> {
         );
     }
 
-    // Abrir y ejecutar consulta de sonda FTS5 para verificar integridad estructural de SQLite
-    let kb = KnowledgeBase::open(&db_path).with_context(|| {
+    // Abrir en modo solo lectura (compatible con USBs protegidos contra escritura) y validar esquema v1 + sonda FTS5
+    let kb = KnowledgeBase::open_read_only(&db_path).with_context(|| {
         format!(
-            "La base SQLite `{}` está corrupta o es inválida",
+            "La base SQLite `{}` está corrupta o posee un esquema incompatible",
             db_path.display()
         )
     })?;

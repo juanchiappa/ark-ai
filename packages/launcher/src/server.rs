@@ -45,7 +45,7 @@ pub enum RagStatus {
     MissingDb { expected_db: String },
 }
 
-/// Abre `knowledge.sqlite` si existe en disco; de lo contrario degrada sin crear un archivo vacío.
+/// Abre `knowledge.sqlite` en modo solo lectura si existe en disco; de lo contrario degrada sin crear un archivo vacío.
 pub fn open_rag_or_degrade(knowledge_db_path: &Path) -> (Option<KnowledgeBase>, RagStatus) {
     let display_path = knowledge_db_path.display().to_string();
 
@@ -62,9 +62,9 @@ pub fn open_rag_or_degrade(knowledge_db_path: &Path) -> (Option<KnowledgeBase>, 
         );
     }
 
-    match KnowledgeBase::open(knowledge_db_path) {
+    match KnowledgeBase::open_read_only(knowledge_db_path) {
         Ok(kb) => {
-            tracing::info!(db_path = %display_path, "Biblioteca SQLite FTS5 cargada correctamente");
+            tracing::info!(db_path = %display_path, "Biblioteca SQLite FTS5 cargada en modo solo lectura");
             (
                 Some(kb),
                 RagStatus::Ready {
@@ -76,7 +76,7 @@ pub fn open_rag_or_degrade(knowledge_db_path: &Path) -> (Option<KnowledgeBase>, 
             tracing::error!(
                 db_path = %display_path,
                 error = %err,
-                "No se pudo abrir knowledge.sqlite; degradando a MissingDb"
+                "No se pudo abrir knowledge.sqlite en modo solo lectura; degradando a MissingDb"
             );
             (
                 None,

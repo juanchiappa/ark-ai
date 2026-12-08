@@ -13,12 +13,15 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::chunker::{DEFAULT_CHUNK_CHARS, DEFAULT_OVERLAP_CHARS, split_into_chunks};
 use crate::extractor::{extract_document, is_supported_document, read_file_bytes};
+
+/// Versión congelada del esquema SQLite (`PRAGMA user_version`) para `ark-ai` v1.0.0.
+pub const SCHEMA_VERSION: i32 = 1;
 
 const SCHEMA_SQL: &str = "
 CREATE TABLE IF NOT EXISTS documents (
@@ -128,6 +131,33 @@ impl KnowledgeBase {
         Self::init_connection(conn)
     }
 
+    /// Abre una base de conocimiento existente en modo estricto de solo lectura
+    /// (`SQLITE_OPEN_READ_ONLY`), ideal para unidades USB con protección física contra escritura.
+    ///
+    /// No ejecuta migraciones ni escrituras y valida que `PRAGMA user_version == SCHEMA_VERSION`.
+    pub fn open_read_only(db_path: &Path) -> Result<Self> {
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let conn = Connection::open_with_flags(db_path, flags).with_context(|| {
+            format!(
+                "No se pudo abrir en modo solo lectura la base `{}`",
+                db_path.display()
+            )
+        })?;
+
+        conn.pragma_update(None, "busy_timeout", 5_000)
+            .context("No se pudo configurar PRAGMA busy_timeout en modo solo lectura")?;
+
+        let current_version = read_user_version(&conn)?;
+        if current_version != SCHEMA_VERSION {
+            bail!(
+                "Versión de esquema SQLite incompatible en `{}`: encontrada user_version={current_version}, esperada SCHEMA_VERSION={SCHEMA_VERSION}",
+                db_path.display()
+            );
+        }
+
+        Ok(Self { conn })
+    }
+
     /// Abre una base de conocimiento efímera en memoria RAM (ideal para pruebas y diagnósticos).
     pub fn open_in_memory() -> Result<Self> {
         let conn =
@@ -136,12 +166,24 @@ impl KnowledgeBase {
     }
 
     fn init_connection(conn: Connection) -> Result<Self> {
+        let current_version = read_user_version(&conn)?;
+        if current_version != 0 && current_version != SCHEMA_VERSION {
+            bail!(
+                "Versión de esquema SQLite incompatible: encontrada user_version={current_version}, esperada SCHEMA_VERSION={SCHEMA_VERSION}"
+            );
+        }
+
         conn.pragma_update(None, "foreign_keys", "ON")
             .context("No se pudo activar PRAGMA foreign_keys = ON")?;
         conn.pragma_update(None, "busy_timeout", 5_000)
             .context("No se pudo configurar PRAGMA busy_timeout")?;
         conn.execute_batch(SCHEMA_SQL)
             .context("Error al inicializar el esquema SQLite FTS5 de knowledge.sqlite")?;
+
+        if current_version == 0 {
+            conn.pragma_update(None, "user_version", SCHEMA_VERSION)
+                .context("No se pudo fijar PRAGMA user_version en knowledge.sqlite")?;
+        }
 
         Ok(Self { conn })
     }
@@ -359,6 +401,11 @@ pub fn format_rag_context(results: &[SearchResult]) -> String {
     }
 
     out
+}
+
+fn read_user_version(conn: &Connection) -> Result<i32> {
+    conn.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
+        .context("No se pudo consultar PRAGMA user_version en SQLite")
 }
 
 fn compute_sha256_hex(bytes: &[u8]) -> String {
@@ -658,5 +705,71 @@ mod tests {
 
         let empty_block = format_rag_context(&[]);
         assert!(empty_block.contains("SIN EVIDENCIA EN MANUALES LOCALES"));
+    }
+
+    #[test]
+    fn open_read_only_queries_fts5_on_readonly_file_and_blocks_writes() {
+        let tmp = TempDirGuard::new("read_only_usb");
+        let docs_dir = tmp.path.join("biblioteca");
+        fs::create_dir_all(&docs_dir).unwrap();
+        fs::write(
+            docs_dir.join("refugio.md"),
+            "Construcción de refugio térmico con aislamiento vegetal seco.",
+        )
+        .unwrap();
+
+        let db_path = tmp.path.join("knowledge.sqlite");
+        {
+            let mut writer_kb = KnowledgeBase::open(&db_path).unwrap();
+            let ver = read_user_version(&writer_kb.conn).unwrap();
+            assert_eq!(ver, SCHEMA_VERSION);
+            writer_kb.ingest_directory(&docs_dir).unwrap();
+        }
+
+        // Marcar el archivo como solo lectura a nivel de sistema de archivos
+        let mut perms = fs::metadata(&db_path).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&db_path, perms).unwrap();
+
+        let mut ro_kb = KnowledgeBase::open_read_only(&db_path).unwrap();
+        let hits = ro_kb.search_fts("refugio termico", 3).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].citation, "[refugio.md - pág. 1]");
+
+        // Cualquier intento de escritura sobre una instancia read-only debe ser rechazado
+        fs::write(docs_dir.join("nuevo.md"), "Nuevo documento.").unwrap();
+        assert!(ro_kb.ingest_directory(&docs_dir).is_err());
+
+        drop(ro_kb);
+        // Restaurar permiso de escritura para que TempDirGuard elimine el archivo en Windows
+        #[allow(clippy::permissions_set_readonly_false)]
+        {
+            let mut writable = fs::metadata(&db_path).unwrap().permissions();
+            writable.set_readonly(false);
+            let _ = fs::set_permissions(&db_path, writable);
+        }
+    }
+
+    #[test]
+    fn rejects_incompatible_schema_user_version_in_open_and_open_read_only() {
+        let tmp = TempDirGuard::new("bad_schema_version");
+        let db_path = tmp.path.join("future_knowledge.sqlite");
+
+        {
+            let raw_conn = Connection::open(&db_path).unwrap();
+            raw_conn.pragma_update(None, "user_version", 99).unwrap();
+        }
+
+        let err_rw = match KnowledgeBase::open(&db_path) {
+            Ok(_) => panic!("open debe rechazar user_version=99"),
+            Err(err) => err,
+        };
+        assert!(format!("{err_rw:#}").contains("99"));
+
+        let err_ro = match KnowledgeBase::open_read_only(&db_path) {
+            Ok(_) => panic!("open_read_only debe rechazar user_version=99"),
+            Err(err) => err,
+        };
+        assert!(format!("{err_ro:#}").contains("99"));
     }
 }
