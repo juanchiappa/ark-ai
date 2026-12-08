@@ -20,7 +20,7 @@
 | `rusqlite` | MIT | Motor SQLite + FTS5 compilado de forma estática (`bundled`) sin depender de librerías del host (`rag-engine`). |
 | `sha2` | MIT OR Apache-2.0 | Cálculo criptográfico SHA-256 para deduplicación e integridad de distribuciones USB (`rag-engine`, `usb-builder`). |
 | `lopdf` | MIT | Extracción local en Rust puro de texto página por página en manuales PDF (`rag-engine`). |
-| `toml` | MIT OR Apache-2.0 | Parseo de manifiestos declarativos `manifest.toml` para armado de unidades portables (`usb-builder`). |
+| `toml` | MIT OR Apache-2.0 | Parseo de manifiestos declarativos `manifest.toml` y catálogos `catalog.toml` (`tier-selector`, `usb-builder`). |
 
 ---
 

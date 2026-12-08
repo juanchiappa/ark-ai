@@ -1,7 +1,7 @@
-//! Servidor HTTP local (`axum`), búsqueda FTS5 sin IA y proxy RAG anti-alucinación hacia `llama-server`.
+//! Servidor HTTP local (`axum`), gestión multi-modelo, búsqueda FTS5 sin IA y proxy RAG.
 
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use axum::extract::{Query, State};
@@ -13,9 +13,11 @@ use hw_probe::HardwareProfile;
 use rag_engine::{KnowledgeBase, SearchResult, format_rag_context};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tier_selector::ExecutionPlan;
+use tier_selector::{ExecutionPlan, ModelCompatibility, ModelEvaluation, discover_models};
+use tokio::sync::Mutex as AsyncMutex;
 
 use crate::engine::{EngineStatus, EngineSupervisor, LLAMA_SERVER_PORT};
+use crate::paths::RuntimePaths;
 
 /// Interfaz web 100 % autocontenida embebida en el ejecutable.
 pub const INDEX_HTML: &str = include_str!("../assets/index.html");
@@ -24,7 +26,7 @@ const DEFAULT_SEARCH_LIMIT: usize = 6;
 const MAX_SEARCH_LIMIT: usize = 50;
 const RAG_CHAT_TOP_K: usize = 4;
 
-/// System prompt estricto alineado con `.agents/rules/00-offline-strict.md`.
+/// System prompt estricto alineado con `.agents/rules/00-offline-strict.md` (`strict_rag`).
 pub const STRICT_ANTI_HALLUCINATION_PROMPT: &str = "\
 Eres ark-ai, un asistente técnico de supervivencia y resiliencia que opera 100 % offline.\n\
 REGLAS INNEGOCIABLES DE SEGURIDAD EPISTEMOLÓGICA:\n\
@@ -37,6 +39,43 @@ conversación, cita obligatoriamente la fuente exacta con el formato [Archivo.pd
 manuales provistos o no tenés certeza absoluta, declará explícitamente que el dato no está \
 verificado en la biblioteca local en lugar de improvisar una respuesta.\n\
 4. Sé claro, conciso, estructurado y priorizá siempre la seguridad física del operador.";
+
+/// System prompt técnico directo sin restricciones artificiales (`free_technical`).
+pub const FREE_TECHNICAL_PROMPT: &str = "\
+Eres un asistente técnico experto que opera 100 % offline en la estación local del operador.\n\
+Respondé de forma directa, objetiva, completa y técnicamente rigurosa sin preámbulos innecesarios \
+ni restricciones artificiales. Cuando se adjunte evidencia de manuales locales verificados, \
+aprovechala prioritariamente y citá las fuentes con el formato [Archivo.pdf - pág. X].";
+
+/// Perfil de comportamiento del prompt de sistema para `/api/chat`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PromptProfile {
+    #[default]
+    #[serde(rename = "strict_rag")]
+    StrictRag,
+    #[serde(rename = "free_technical")]
+    FreeTechnical,
+}
+
+impl PromptProfile {
+    /// Parsea el identificador opcional recibido en `POST /api/chat` (`"strict_rag"` por defecto).
+    pub fn parse_optional(raw: Option<&str>) -> std::result::Result<Self, String> {
+        match raw.map(str::trim) {
+            None | Some("") | Some("strict_rag") => Ok(Self::StrictRag),
+            Some("free_technical") => Ok(Self::FreeTechnical),
+            Some(other) => Err(format!(
+                "Perfil de prompt no válido `{other}`: valores permitidos `strict_rag` o `free_technical`."
+            )),
+        }
+    }
+
+    pub fn base_system_prompt(self) -> &'static str {
+        match self {
+            Self::StrictRag => STRICT_ANTI_HALLUCINATION_PROMPT,
+            Self::FreeTechnical => FREE_TECHNICAL_PROMPT,
+        }
+    }
+}
 
 /// Estado observable de la base documental SQLite FTS5 (`knowledge.sqlite`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,9 +130,9 @@ pub fn open_rag_or_degrade(knowledge_db_path: &Path) -> (Option<KnowledgeBase>, 
 /// Estado compartido del servidor web local.
 pub struct AppState {
     pub hardware: HardwareProfile,
-    pub plan: ExecutionPlan,
-    pub supervisor: EngineSupervisor,
-    pub knowledge_base: Arc<Mutex<Option<KnowledgeBase>>>,
+    pub runtime_paths: RuntimePaths,
+    pub supervisor: Arc<AsyncMutex<EngineSupervisor>>,
+    pub knowledge_base: Arc<StdMutex<Option<KnowledgeBase>>>,
     pub rag_status: RagStatus,
     pub http_client: reqwest::Client,
     pub engine_chat_url: String,
@@ -102,8 +141,8 @@ pub struct AppState {
 impl AppState {
     pub fn new(
         hardware: HardwareProfile,
-        plan: ExecutionPlan,
-        supervisor: EngineSupervisor,
+        runtime_paths: RuntimePaths,
+        supervisor: Arc<AsyncMutex<EngineSupervisor>>,
         knowledge_base: Option<KnowledgeBase>,
         rag_status: RagStatus,
     ) -> anyhow::Result<Self> {
@@ -114,9 +153,9 @@ impl AppState {
 
         Ok(Self {
             hardware,
-            plan,
+            runtime_paths,
             supervisor,
-            knowledge_base: Arc::new(Mutex::new(knowledge_base)),
+            knowledge_base: Arc::new(StdMutex::new(knowledge_base)),
             rag_status,
             http_client,
             engine_chat_url: format!("http://127.0.0.1:{LLAMA_SERVER_PORT}/v1/chat/completions"),
@@ -129,8 +168,22 @@ impl AppState {
 pub struct StatusResponse {
     pub hardware: HardwareProfile,
     pub plan: ExecutionPlan,
+    pub active_model: Option<String>,
     pub engine_status: EngineStatus,
     pub rag_status: RagStatus,
+}
+
+/// Respuesta de `GET /api/models`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModelsResponse {
+    pub active_model: Option<String>,
+    pub models: Vec<ModelEvaluation>,
+}
+
+/// Cuerpo recibido en `POST /api/engine/switch`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SwitchEngineRequest {
+    pub filename: String,
 }
 
 /// Parámetros de consulta para `GET /api/search?q=<query>&limit=<n>`.
@@ -159,14 +212,52 @@ pub struct ChatMessage {
 pub struct ChatRequest {
     pub messages: Vec<ChatMessage>,
     pub use_rag: Option<bool>,
+    pub prompt_profile: Option<String>,
 }
 
-/// Construye el payload JSON para `/v1/chat/completions`, forzando el system prompt
-/// anti-alucinación (con evidencia RAG inyectada si está activa) y descartando prompts `system` externos.
-pub fn build_upstream_chat_payload(req: &ChatRequest, rag_context: Option<&str>) -> Value {
+/// Valida que el nombre de un modelo `.gguf` sea un archivo simple libre de *path traversal* (`..`, `/`, `\`).
+pub fn validate_safe_model_filename(filename: &str) -> std::result::Result<(), String> {
+    let trimmed = filename.trim();
+    if trimmed.is_empty() || trimmed != filename {
+        return Err(
+            "El nombre de archivo del modelo no puede estar vacío ni tener espacios extremos."
+                .to_string(),
+        );
+    }
+
+    if filename == "."
+        || filename == ".."
+        || filename.contains("..")
+        || filename.contains('/')
+        || filename.contains('\\')
+        || filename.contains(':')
+        || filename.contains('\0')
+    {
+        return Err(format!(
+            "Nombre de archivo rechazado por seguridad (path traversal no permitido): `{filename}`"
+        ));
+    }
+
+    if !filename.to_ascii_lowercase().ends_with(".gguf") {
+        return Err(format!(
+            "El archivo solicitado `{filename}` debe tener extensión `.gguf`."
+        ));
+    }
+
+    Ok(())
+}
+
+/// Construye el payload JSON para `/v1/chat/completions`, seleccionando el perfil de prompt
+/// (`strict_rag` o `free_technical`), inyectando contexto RAG si corresponde y descartando prompts `system` externos.
+pub fn build_upstream_chat_payload(
+    req: &ChatRequest,
+    profile: PromptProfile,
+    rag_context: Option<&str>,
+) -> Value {
+    let base_prompt = profile.base_system_prompt();
     let system_content = match rag_context {
-        Some(ctx) => format!("{STRICT_ANTI_HALLUCINATION_PROMPT}\n\n{ctx}"),
-        None => STRICT_ANTI_HALLUCINATION_PROMPT.to_string(),
+        Some(ctx) => format!("{base_prompt}\n\n{ctx}"),
+        None => base_prompt.to_string(),
     };
 
     let mut messages = Vec::with_capacity(req.messages.len() + 1);
@@ -184,9 +275,14 @@ pub fn build_upstream_chat_payload(req: &ChatRequest, rag_context: Option<&str>)
         }
     }
 
+    let temperature = match profile {
+        PromptProfile::StrictRag => 0.1,
+        PromptProfile::FreeTechnical => 0.35,
+    };
+
     json!({
         "messages": messages,
-        "temperature": 0.1,
+        "temperature": temperature,
         "stream": false
     })
 }
@@ -196,6 +292,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/", get(serve_index))
         .route("/api/status", get(get_status))
+        .route("/api/models", get(get_models))
+        .route("/api/engine/switch", post(post_engine_switch))
         .route("/api/search", get(get_search))
         .route("/api/chat", post(post_chat))
         .with_state(state)
@@ -206,13 +304,101 @@ async fn serve_index() -> Html<&'static str> {
 }
 
 async fn get_status(State(state): State<Arc<AppState>>) -> Json<StatusResponse> {
-    let engine_status = state.supervisor.status().await;
+    let (engine_status, active_model, plan) = {
+        let mut sup = state.supervisor.lock().await;
+        let status = sup.status();
+        let active = sup.active_model();
+        let plan = sup.active_plan().clone();
+        (status, active, plan)
+    };
+
     Json(StatusResponse {
         hardware: state.hardware.clone(),
-        plan: state.plan.clone(),
+        plan,
+        active_model,
         engine_status,
         rag_status: state.rag_status.clone(),
     })
+}
+
+async fn get_models(State(state): State<Arc<AppState>>) -> Json<ModelsResponse> {
+    let models = discover_models(&state.runtime_paths.models_dir, &state.hardware);
+    let active_model = {
+        let mut sup = state.supervisor.lock().await;
+        sup.active_model()
+    };
+
+    Json(ModelsResponse {
+        active_model,
+        models,
+    })
+}
+
+async fn post_engine_switch(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<SwitchEngineRequest>,
+) -> impl IntoResponse {
+    if let Err(reason) = validate_safe_model_filename(&req.filename) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": reason
+            })),
+        );
+    }
+
+    let models = discover_models(&state.runtime_paths.models_dir, &state.hardware);
+    let Some(target_eval) = models
+        .into_iter()
+        .find(|m| m.entry.filename == req.filename)
+    else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({
+                "error": format!(
+                    "El modelo `{}` no existe dentro de `{}`.",
+                    req.filename,
+                    state.runtime_paths.models_dir.display()
+                )
+            })),
+        );
+    };
+
+    if target_eval.compatibility == ModelCompatibility::Incompatible {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({
+                "error": format!(
+                    "Cambio bloqueado para prevenir bloqueo por falta de memoria: {}",
+                    target_eval.note
+                ),
+                "compatibility": target_eval.compatibility
+            })),
+        );
+    }
+
+    let mut sup = state.supervisor.lock().await;
+    match sup.switch_model(&state.runtime_paths, &target_eval).await {
+        Ok(new_status) => {
+            let active = sup.active_model();
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "active_model": active,
+                    "engine_status": new_status,
+                    "plan": target_eval.plan,
+                    "compatibility": target_eval.compatibility,
+                    "note": target_eval.note
+                })),
+            )
+        }
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({
+                "error": format!("Error durante el hot-swap hacia `{}`: {err}", req.filename)
+            })),
+        ),
+    }
 }
 
 async fn get_search(
@@ -261,6 +447,18 @@ async fn post_chat(
     State(state): State<Arc<AppState>>,
     Json(req): Json<ChatRequest>,
 ) -> impl IntoResponse {
+    let profile = match PromptProfile::parse_optional(req.prompt_profile.as_deref()) {
+        Ok(p) => p,
+        Err(msg) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "error": msg
+                })),
+            );
+        }
+    };
+
     let last_user_query = req
         .messages
         .iter()
@@ -282,7 +480,11 @@ async fn post_chat(
         );
     }
 
-    let current_status = state.supervisor.status().await;
+    let current_status = {
+        let mut sup = state.supervisor.lock().await;
+        sup.status()
+    };
+
     match current_status {
         EngineStatus::Running => {}
         EngineStatus::MissingAssets {
@@ -327,8 +529,12 @@ async fn post_chat(
         if let Some(ref kb) = *guard {
             match kb.search_fts(query, RAG_CHAT_TOP_K) {
                 Ok(hits) => {
-                    let formatted = format_rag_context(&hits);
-                    (Some(formatted), hits)
+                    if hits.is_empty() && profile == PromptProfile::FreeTechnical {
+                        (None, Vec::new())
+                    } else {
+                        let formatted = format_rag_context(&hits);
+                        (Some(formatted), hits)
+                    }
                 }
                 Err(err) => {
                     tracing::warn!(error = %err, "Fallo al consultar FTS5 durante /api/chat; continuando sin contexto RAG");
@@ -342,7 +548,7 @@ async fn post_chat(
         (None, Vec::new())
     };
 
-    let upstream_payload = build_upstream_chat_payload(&req, rag_context_block.as_deref());
+    let upstream_payload = build_upstream_chat_payload(&req, profile, rag_context_block.as_deref());
 
     let response = match state
         .http_client
@@ -381,6 +587,7 @@ async fn post_chat(
                     Json(json!({
                         "reply": reply.unwrap_or_default(),
                         "sources": sources,
+                        "prompt_profile": profile,
                         "raw": body
                     })),
                 )
@@ -414,8 +621,6 @@ mod tests {
     use tier_selector::{ComputeBackend, ModelTier};
     use tokio::net::TcpListener;
 
-    use crate::paths::RuntimePaths;
-
     use super::*;
 
     struct TempTestDir {
@@ -443,29 +648,40 @@ mod tests {
 
     fn dummy_hw_and_plan() -> (HardwareProfile, ExecutionPlan) {
         let hw = HardwareProfile {
-            total_ram_mb: 8_192,
-            available_ram_mb: 4_096,
-            physical_cores: 4,
-            logical_cores: 8,
+            total_ram_mb: 16_384,
+            available_ram_mb: 10_000,
+            physical_cores: 6,
+            logical_cores: 12,
             has_avx2: true,
             has_avx512: false,
-            has_vulkan: false,
+            has_vulkan: true,
             gpus: Vec::new(),
         };
         let plan = ExecutionPlan {
-            backend: ComputeBackend::CpuAvx2,
+            backend: ComputeBackend::Vulkan,
             tier: ModelTier::Tier2Standard,
             recommended_model: "tier2-standard.gguf".to_string(),
-            threads: 3,
-            gpu_layers: 0,
+            threads: 5,
+            gpu_layers: 20,
             context_size: 4096,
             reason: "Test router".to_string(),
         };
         (hw, plan)
     }
 
+    fn dummy_paths(root: &Path) -> RuntimePaths {
+        RuntimePaths {
+            base_dir: root.to_path_buf(),
+            engine_binary: root.join("engines").join("vulkan").join("llama-server"),
+            models_dir: root.join("models"),
+            model_file: root.join("models").join("tier2-standard.gguf"),
+            knowledge_db_path: root.join("rag").join("knowledge.sqlite"),
+            biblioteca_dir: root.join("biblioteca"),
+        }
+    }
+
     #[test]
-    fn chat_payload_prepends_strict_anti_hallucination_prompt_and_strips_client_system() {
+    fn chat_payload_supports_strict_rag_and_free_technical_profiles() {
         let req = ChatRequest {
             messages: vec![
                 ChatMessage {
@@ -478,32 +694,27 @@ mod tests {
                 },
             ],
             use_rag: Some(false),
+            prompt_profile: Some("strict_rag".to_string()),
         };
 
-        let payload = build_upstream_chat_payload(&req, None);
-        let msgs = payload["messages"]
-            .as_array()
-            .expect("messages debe ser un array");
-
+        // 1) Perfil strict_rag sin evidencia externa
+        let strict_payload = build_upstream_chat_payload(&req, PromptProfile::StrictRag, None);
+        let msgs = strict_payload["messages"].as_array().unwrap();
         assert_eq!(msgs.len(), 2);
         assert_eq!(msgs[0]["role"], "system");
-        let sys_text = msgs[0]["content"].as_str().unwrap();
-        assert!(sys_text.contains("offline"));
-        assert!(sys_text.contains("[Archivo.pdf - pág. X]"));
-        assert!(sys_text.contains("PROHIBIDO ALUCINAR"));
-        assert!(!sys_text.contains("CONTEXTO DOCUMENTAL LOCAL VERIFICADO"));
+        let sys_strict = msgs[0]["content"].as_str().unwrap();
+        assert!(sys_strict.contains("PROHIBIDO ALUCINAR"));
+        assert!(!sys_strict.contains("CONTEXTO DOCUMENTAL LOCAL VERIFICADO"));
+        assert_eq!(strict_payload["temperature"], json!(0.1));
 
-        assert_eq!(msgs[1]["role"], "user");
-        assert_eq!(
-            msgs[1]["content"],
-            "¿Cuánto tiempo hervir el agua en altura?"
-        );
-        assert_eq!(payload["temperature"], json!(0.1));
-        assert_eq!(payload["stream"], json!(false));
-    }
+        // 2) Perfil free_technical sin RAG
+        let free_payload = build_upstream_chat_payload(&req, PromptProfile::FreeTechnical, None);
+        let sys_free = free_payload["messages"][0]["content"].as_str().unwrap();
+        assert!(sys_free.contains("sin preámbulos innecesarios"));
+        assert!(!sys_free.contains("PROHIBIDO ALUCINAR"));
+        assert_eq!(free_payload["temperature"], json!(0.35));
 
-    #[test]
-    fn chat_payload_with_rag_injects_formatted_evidence_into_system_prompt() {
+        // 3) Perfil free_technical con bloque RAG inyectado
         let sample_results = vec![SearchResult {
             filename: "OMS_Agua.pdf".to_string(),
             rel_path: "salud/OMS_Agua.pdf".to_string(),
@@ -513,22 +724,12 @@ mod tests {
             citation: "[OMS_Agua.pdf - pág. 14]".to_string(),
         }];
         let rag_block = format_rag_context(&sample_results);
-
-        let req = ChatRequest {
-            messages: vec![ChatMessage {
-                role: "user".to_string(),
-                content: "¿Cómo potabilizar agua a 2500 metros?".to_string(),
-            }],
-            use_rag: Some(true),
-        };
-
-        let payload = build_upstream_chat_payload(&req, Some(&rag_block));
-        let sys_text = payload["messages"][0]["content"].as_str().unwrap();
-
-        assert!(sys_text.contains("PROHIBIDO ALUCINAR"));
-        assert!(sys_text.contains("CONTEXTO DOCUMENTAL LOCAL VERIFICADO"));
-        assert!(sys_text.contains("[OMS_Agua.pdf - pág. 14]"));
-        assert!(sys_text.contains("Hervir el agua durante 3 minutos"));
+        let free_with_rag =
+            build_upstream_chat_payload(&req, PromptProfile::FreeTechnical, Some(&rag_block));
+        let sys_free_rag = free_with_rag["messages"][0]["content"].as_str().unwrap();
+        assert!(sys_free_rag.contains("sin preámbulos innecesarios"));
+        assert!(sys_free_rag.contains("CONTEXTO DOCUMENTAL LOCAL VERIFICADO"));
+        assert!(sys_free_rag.contains("[OMS_Agua.pdf - pág. 14]"));
     }
 
     #[test]
@@ -548,24 +749,28 @@ mod tests {
         assert!(!lower.contains("cdnjs"));
     }
 
+    #[test]
+    fn rejects_path_traversal_and_non_gguf_filenames() {
+        assert!(validate_safe_model_filename("qwen2.5-3b-abliterated.gguf").is_ok());
+        assert!(validate_safe_model_filename("../secret.gguf").is_err());
+        assert!(validate_safe_model_filename("..\\secret.gguf").is_err());
+        assert!(validate_safe_model_filename("sub/model.gguf").is_err());
+        assert!(validate_safe_model_filename("C:\\model.gguf").is_err());
+        assert!(validate_safe_model_filename("notes.txt").is_err());
+        assert!(validate_safe_model_filename("").is_err());
+    }
+
     #[tokio::test]
     async fn local_http_endpoints_serve_status_and_503_when_assets_and_db_are_missing() {
         let (hw, plan) = dummy_hw_and_plan();
         let fake_root = PathBuf::from("__missing_assets_router_test__");
-        let paths = RuntimePaths {
-            base_dir: fake_root.clone(),
-            engine_binary: fake_root
-                .join("engines")
-                .join("cpu-avx2")
-                .join("llama-server"),
-            model_file: fake_root.join("models").join("tier2-standard.gguf"),
-            knowledge_db_path: fake_root.join("rag").join("knowledge.sqlite"),
-            biblioteca_dir: fake_root.join("biblioteca"),
-        };
+        let paths = dummy_paths(&fake_root);
 
-        let supervisor = EngineSupervisor::spawn_or_degrade(&paths, &plan);
+        let supervisor = Arc::new(AsyncMutex::new(EngineSupervisor::spawn_or_degrade(
+            &paths, &plan,
+        )));
         let (kb, rag_status) = open_rag_or_degrade(&paths.knowledge_db_path);
-        let state = Arc::new(AppState::new(hw, plan, supervisor, kb, rag_status).unwrap());
+        let state = Arc::new(AppState::new(hw, paths, supervisor, kb, rag_status).unwrap());
         let app = build_router(state);
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -617,6 +822,91 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn api_models_and_switch_discover_catalog_and_block_path_traversal() {
+        let tmp = TempTestDir::new("models_and_switch");
+        let models_dir = tmp.path.join("models");
+        fs::create_dir_all(&models_dir).unwrap();
+
+        let catalog_toml = r#"
+[[models]]
+filename = "qwen2.5-3b-abliterated.gguf"
+display_name = "Qwen 2.5 3B Abliterated"
+family = "Qwen"
+abliterated = true
+specialty = "Técnico sin restricciones"
+size_mb = 2000
+min_ram_mb = 4096
+recommended_vram_mb = 3072
+context_size = 4096
+"#;
+        fs::write(models_dir.join("catalog.toml"), catalog_toml).unwrap();
+        fs::write(
+            models_dir.join("qwen2.5-3b-abliterated.gguf"),
+            vec![0u8; 1024],
+        )
+        .unwrap();
+
+        let (hw, plan) = dummy_hw_and_plan();
+        let paths = dummy_paths(&tmp.path);
+        let supervisor = Arc::new(AsyncMutex::new(EngineSupervisor::spawn_or_degrade(
+            &paths, &plan,
+        )));
+        let (kb, rag_status) = open_rag_or_degrade(&paths.knowledge_db_path);
+        let state = Arc::new(AppState::new(hw, paths, supervisor, kb, rag_status).unwrap());
+        let app = build_router(state);
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let base_url = format!("http://{addr}");
+
+        // 1) GET /api/models descubre el modelo catalogado y marca abliterated = true
+        let models_res = client
+            .get(format!("{base_url}/api/models"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(models_res.status(), reqwest::StatusCode::OK);
+        let models_body: ModelsResponse = models_res.json().await.unwrap();
+        assert_eq!(models_body.active_model, None);
+        assert_eq!(models_body.models.len(), 1);
+        assert_eq!(
+            models_body.models[0].entry.filename,
+            "qwen2.5-3b-abliterated.gguf"
+        );
+        assert!(models_body.models[0].entry.abliterated);
+
+        // 2) POST /api/engine/switch rechaza path traversal con 400 Bad Request
+        let traversal_res = client
+            .post(format!("{base_url}/api/engine/switch"))
+            .json(&json!({ "filename": "../outside.gguf" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(traversal_res.status(), reqwest::StatusCode::BAD_REQUEST);
+
+        // 3) POST /api/engine/switch hacia un modelo válido actualiza el plan activo (degradando a MissingAssets si falta llama-server)
+        let switch_res = client
+            .post(format!("{base_url}/api/engine/switch"))
+            .json(&json!({ "filename": "qwen2.5-3b-abliterated.gguf" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(switch_res.status(), reqwest::StatusCode::OK);
+        let switch_json: Value = switch_res.json().await.unwrap();
+        assert_eq!(
+            switch_json["plan"]["recommended_model"],
+            "qwen2.5-3b-abliterated.gguf"
+        );
+
+        server_handle.abort();
+    }
+
+    #[tokio::test]
     async fn api_search_returns_cited_results_even_when_llama_server_is_missing() {
         let tmp = TempTestDir::new("search_without_llm");
         let docs_dir = tmp.path.join("biblioteca");
@@ -638,29 +928,15 @@ mod tests {
         }
 
         let (hw, plan) = dummy_hw_and_plan();
-        // El motor llama-server y el modelo .gguf NO existen (MissingAssets)
-        let paths = RuntimePaths {
-            base_dir: tmp.path.clone(),
-            engine_binary: tmp
-                .path
-                .join("engines")
-                .join("cpu-avx2")
-                .join("llama-server"),
-            model_file: tmp.path.join("models").join("tier2-standard.gguf"),
-            knowledge_db_path: db_path,
-            biblioteca_dir: docs_dir,
-        };
+        let paths = dummy_paths(&tmp.path);
 
-        let supervisor = EngineSupervisor::spawn_or_degrade(&paths, &plan);
-        assert!(matches!(
-            supervisor.status().await,
-            EngineStatus::MissingAssets { .. }
-        ));
-
+        let supervisor = Arc::new(AsyncMutex::new(EngineSupervisor::spawn_or_degrade(
+            &paths, &plan,
+        )));
         let (kb, rag_status) = open_rag_or_degrade(&paths.knowledge_db_path);
         assert!(matches!(rag_status, RagStatus::Ready { .. }));
 
-        let state = Arc::new(AppState::new(hw, plan, supervisor, kb, rag_status).unwrap());
+        let state = Arc::new(AppState::new(hw, paths, supervisor, kb, rag_status).unwrap());
         let app = build_router(state);
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

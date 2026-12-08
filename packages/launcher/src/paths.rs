@@ -5,11 +5,12 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use tier_selector::{ComputeBackend, ExecutionPlan};
 
-/// Rutas esperadas en el medio portable para inferencia local y biblioteca RAG.
+/// Rutas esperadas en el medio portable para inferencia local, catálogo de modelos y biblioteca RAG.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuntimePaths {
     pub base_dir: PathBuf,
     pub engine_binary: PathBuf,
+    pub models_dir: PathBuf,
     pub model_file: PathBuf,
     pub knowledge_db_path: PathBuf,
     pub biblioteca_dir: PathBuf,
@@ -26,6 +27,29 @@ pub fn backend_dir_name(backend: ComputeBackend) -> &'static str {
     }
 }
 
+/// Resuelve la ruta al ejecutable `llama-server` correspondiente a `backend` para un SO dado.
+pub fn engine_binary_for_backend_os(
+    base_dir: &Path,
+    backend: ComputeBackend,
+    is_windows: bool,
+) -> PathBuf {
+    let binary_name = if is_windows {
+        "llama-server.exe"
+    } else {
+        "llama-server"
+    };
+
+    base_dir
+        .join("engines")
+        .join(backend_dir_name(backend))
+        .join(binary_name)
+}
+
+/// Resuelve la ruta al ejecutable `llama-server` correspondiente a `backend` en el SO anfitrión.
+pub fn engine_binary_for_backend(base_dir: &Path, backend: ComputeBackend) -> PathBuf {
+    engine_binary_for_backend_os(base_dir, backend, cfg!(target_os = "windows"))
+}
+
 /// Obtiene el directorio base a partir de la ruta del ejecutable actual.
 pub fn resolve_base_dir_from_exe(exe_path: &Path) -> Result<PathBuf> {
     exe_path.parent().map(Path::to_path_buf).with_context(|| {
@@ -36,31 +60,23 @@ pub fn resolve_base_dir_from_exe(exe_path: &Path) -> Result<PathBuf> {
     })
 }
 
-/// Construye las rutas portables del binario `llama-server`, el archivo `.gguf`,
-/// la base `rag/knowledge.sqlite` y la carpeta `biblioteca/` para un SO dado.
+/// Construye las rutas portables del binario `llama-server`, el directorio `models/`,
+/// el archivo `.gguf` inicial, `rag/knowledge.sqlite` y `biblioteca/` para un SO dado.
 pub fn resolve_runtime_paths_for_os(
     base_dir: &Path,
     plan: &ExecutionPlan,
     is_windows: bool,
 ) -> RuntimePaths {
-    let binary_name = if is_windows {
-        "llama-server.exe"
-    } else {
-        "llama-server"
-    };
-
-    let engine_binary = base_dir
-        .join("engines")
-        .join(backend_dir_name(plan.backend))
-        .join(binary_name);
-
-    let model_file = base_dir.join("models").join(&plan.recommended_model);
+    let engine_binary = engine_binary_for_backend_os(base_dir, plan.backend, is_windows);
+    let models_dir = base_dir.join("models");
+    let model_file = models_dir.join(&plan.recommended_model);
     let knowledge_db_path = base_dir.join("rag").join("knowledge.sqlite");
     let biblioteca_dir = base_dir.join("biblioteca");
 
     RuntimePaths {
         base_dir: base_dir.to_path_buf(),
         engine_binary,
+        models_dir,
         model_file,
         knowledge_db_path,
         biblioteca_dir,
@@ -108,6 +124,7 @@ mod tests {
 
         let expected_base = PathBuf::from(r"E:\ark-ai");
         assert_eq!(paths.base_dir, expected_base);
+        assert_eq!(paths.models_dir, expected_base.join("models"));
         assert_eq!(
             paths.engine_binary,
             expected_base
@@ -136,6 +153,7 @@ mod tests {
         let paths = resolve_runtime_paths_for_os(&base_dir, &plan, false);
 
         assert_eq!(paths.base_dir, mount_root);
+        assert_eq!(paths.models_dir, mount_root.join("models"));
         assert_eq!(
             paths.engine_binary,
             mount_root
@@ -173,6 +191,7 @@ mod tests {
             unix_paths.engine_binary,
             base_dir.join("engines").join("vulkan").join("llama-server")
         );
+        assert_eq!(unix_paths.models_dir, base_dir.join("models"));
         assert_eq!(
             unix_paths.knowledge_db_path,
             base_dir.join("rag").join("knowledge.sqlite")

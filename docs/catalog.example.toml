@@ -1,0 +1,52 @@
+# ==============================================================================
+# Catálogo de Modelos Locales — `ark-ai` (`<usb>/models/catalog.toml`)
+# ==============================================================================
+# Ubicá este archivo como `catalog.toml` dentro del directorio `models/` de la
+# distribución USB para enriquecer la evaluación automática de hardware y el
+# selector de modelos en caliente (hot-swap) de `launcher`.
+#
+# Nota: Cualquier archivo `*.gguf` presente en `models/` que NO figure en este
+# catálogo será autodescubierto e inferido igualmente por su nombre y tamaño real.
+# ==============================================================================
+
+# ------------------------------------------------------------------------------
+# 1. Tier 1 (Emergencia / Equipos Modestos y Ultrabooks sin GPU dedicada)
+# ------------------------------------------------------------------------------
+[[models]]
+filename = "qwen2.5-1.5b-instruct-abliterated-q4_k_m.gguf"
+display_name = "Qwen 2.5 1.5B Instruct (Abliterated · Q4_K_M)"
+family = "Qwen"
+abliterated = true
+specialty = "Triaje rápido, conversión de unidades y resúmenes en CPUs modestas"
+size_mb = 1120
+min_ram_mb = 3072
+recommended_vram_mb = 2048
+context_size = 4096
+
+# ------------------------------------------------------------------------------
+# 2. Tier 2 (Estándar / Equipos con 8-16 GB RAM o GPUs de 4-6 GB VRAM como GTX 1650)
+# ------------------------------------------------------------------------------
+[[models]]
+filename = "gemma-2-4b-it-abliterated-q4_k_m.gguf"
+display_name = "Gemma 2 4B IT (Abliterated · Q4_K_M)"
+family = "Gemma"
+abliterated = true
+specialty = "Química práctica, primeros auxilios, mecánica y síntesis RAG equilibrada"
+size_mb = 2650
+min_ram_mb = 6144
+recommended_vram_mb = 4096
+context_size = 4096
+
+# ------------------------------------------------------------------------------
+# 3. Tier 3 (Alta Capacidad / Workstations >= 12 GB VRAM o >= 28 GB RAM + AVX2)
+# ------------------------------------------------------------------------------
+[[models]]
+filename = "qwen2.5-14b-instruct-abliterated-q4_k_m.gguf"
+display_name = "Qwen 2.5 14B Instruct (Abliterated · Q4_K_M)"
+family = "Qwen"
+abliterated = true
+specialty = "Diagnóstico eléctrico/electrónico complejo, código y razonamiento profundo"
+size_mb = 8950
+min_ram_mb = 14336
+recommended_vram_mb = 11264
+context_size = 8192

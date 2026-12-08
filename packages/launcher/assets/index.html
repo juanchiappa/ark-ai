@@ -14,6 +14,9 @@
       --text-muted: #8b9bb0;
       --accent: #38bdf8;
       --accent-dim: rgba(56, 189, 248, 0.14);
+      --ablit-bg: rgba(192, 132, 252, 0.16);
+      --ablit-border: #c084fc;
+      --ablit-text: #e9d5ff;
       --ok-bg: rgba(16, 185, 129, 0.14);
       --ok-border: #10b981;
       --ok-text: #6ee7b7;
@@ -50,7 +53,7 @@
     }
 
     .topbar {
-      max-width: 1160px;
+      max-width: 1180px;
       margin: 0 auto;
       display: flex;
       flex-wrap: wrap;
@@ -89,13 +92,14 @@
 
     .badge {
       font-family: var(--font-mono);
-      font-size: 0.74rem;
+      font-size: 0.73rem;
       font-weight: 600;
-      padding: 0.26rem 0.6rem;
+      padding: 0.24rem 0.58rem;
       border-radius: 4px;
       border: 1px solid var(--border);
       background: var(--bg-elevated);
       color: var(--text-muted);
+      white-space: nowrap;
     }
 
     .badge.running {
@@ -122,8 +126,14 @@
       color: var(--accent);
     }
 
+    .badge.abliterated {
+      background: var(--ablit-bg);
+      border-color: var(--ablit-border);
+      color: var(--ablit-text);
+    }
+
     main {
-      max-width: 1160px;
+      max-width: 1180px;
       width: 100%;
       margin: 0 auto;
       padding: 1rem 1.25rem 1.5rem;
@@ -146,6 +156,14 @@
       padding: 0.85rem 1rem;
     }
 
+    .card-header-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      margin-bottom: 0.55rem;
+    }
+
     .card-title {
       font-family: var(--font-mono);
       font-size: 0.73rem;
@@ -153,6 +171,10 @@
       letter-spacing: 0.08em;
       color: var(--text-muted);
       margin-bottom: 0.5rem;
+    }
+
+    .card-header-row .card-title {
+      margin-bottom: 0;
     }
 
     .kv-list {
@@ -179,6 +201,69 @@
       border-top: 1px dashed var(--border);
       font-size: 0.79rem;
       color: var(--text-muted);
+    }
+
+    /* --- Panel Selector de Modelos --- */
+    .models-list {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 0.65rem;
+    }
+
+    .model-item {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 0.7rem 0.85rem;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 0.5rem;
+    }
+
+    .model-item.active-model {
+      border-color: var(--ok-border);
+    }
+
+    .model-top {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 0.5rem;
+    }
+
+    .model-name {
+      font-weight: 600;
+      font-size: 0.88rem;
+      color: var(--text-main);
+    }
+
+    .model-meta {
+      font-family: var(--font-mono);
+      font-size: 0.74rem;
+      color: var(--text-muted);
+      word-break: break-all;
+    }
+
+    .model-badges {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.35rem;
+    }
+
+    .model-bottom {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.6rem;
+      padding-top: 0.4rem;
+      border-top: 1px dashed var(--border);
+    }
+
+    .model-note {
+      font-size: 0.76rem;
+      color: var(--text-muted);
+      flex: 1;
     }
 
     .alert-box {
@@ -274,6 +359,13 @@
       gap: 0.75rem;
     }
 
+    .toolbar-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.85rem;
+    }
+
     .toggle-label {
       display: inline-flex;
       align-items: center;
@@ -281,7 +373,17 @@
       cursor: pointer;
       color: var(--text-main);
       font-family: var(--font-mono);
-      font-size: 0.79rem;
+      font-size: 0.78rem;
+    }
+
+    .select-inline {
+      background: var(--bg-base);
+      color: var(--text-main);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 0.25rem 0.55rem;
+      font-family: var(--font-mono);
+      font-size: 0.77rem;
     }
 
     .btn-secondary {
@@ -295,9 +397,14 @@
       cursor: pointer;
     }
 
-    .btn-secondary:hover {
+    .btn-secondary:hover:not(:disabled) {
       color: var(--text-main);
       border-color: var(--text-muted);
+    }
+
+    .btn-secondary:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
     }
 
     .btn-primary {
@@ -318,7 +425,6 @@
       cursor: not-allowed;
     }
 
-    /* --- Pestaña 1: Búsqueda Instantánea (Sin IA) --- */
     .search-bar {
       padding: 0.85rem 1rem;
       border-bottom: 1px solid var(--border);
@@ -394,12 +500,10 @@
 
     .empty-hint {
       color: var(--text-muted);
-      font-size: 0.88rem;
-      padding: 1.2rem 0.5rem;
-      text-align: center;
+      font-size: 0.85rem;
+      padding: 0.75rem 0.5rem;
     }
 
-    /* --- Pestaña 2: Chat con Biblioteca (RAG) --- */
     .messages {
       flex: 1;
       padding: 1rem;
@@ -533,11 +637,11 @@
       </div>
 
       <div class="card">
-        <div class="card-title">Plan de Inferencia Local</div>
+        <div class="card-title">Plan de Inferencia Activo</div>
         <div class="kv-list">
           <span class="kv-key">Tier / Backend</span>
           <span id="plan-tier" class="kv-val">—</span>
-          <span class="kv-key">Modelo Recomendado</span>
+          <span class="kv-key">Modelo Configurado</span>
           <span id="plan-model" class="kv-val">—</span>
           <span class="kv-key">Hilos (-t) / Capas (-ngl)</span>
           <span id="plan-params" class="kv-val">—</span>
@@ -558,8 +662,19 @@
           <span id="rag-db-path" class="kv-val">—</span>
         </div>
         <div class="reason-text">
-          La búsqueda léxica FTS5 opera sin GPU ni LLM siempre que exista <code>knowledge.sqlite</code>.
+          Apertura en modo solo lectura (compatible con USBs protegidos contra escritura).
         </div>
+      </div>
+    </section>
+
+    <!-- Selector de Modelos Locales (Hot-Swap) -->
+    <section class="card" aria-label="Selector de Modelos GGUF">
+      <div class="card-header-row">
+        <div class="card-title">Selector de Modelos Locales (/models/*.gguf + catalog.toml)</div>
+        <span id="models-count-badge" class="badge">Escaneando...</span>
+      </div>
+      <div id="models-container" class="models-list">
+        <div class="empty-hint">Inspeccionando directorio local de modelos...</div>
       </div>
     </section>
 
@@ -597,7 +712,7 @@
       </form>
 
       <div id="search-results" class="search-results">
-        <div class="empty-hint">
+        <div class="empty-hint" style="text-align:center;">
           Ingresá términos clave para buscar instantáneamente en <code>knowledge.sqlite</code> sin requerir GPU ni modelo LLM.
         </div>
       </div>
@@ -606,17 +721,26 @@
     <!-- Pestaña 2: Chat con Biblioteca (RAG) -->
     <section id="pane-chat" class="workspace-pane" role="tabpanel">
       <div class="pane-toolbar">
-        <label class="toggle-label">
-          <input id="use-rag-checkbox" type="checkbox" checked>
-          <span>Usar manuales locales (RAG) y exigir citas [Archivo.pdf - pág. X]</span>
-        </label>
+        <div class="toolbar-controls">
+          <label class="toggle-label" for="prompt-profile-select">
+            <span>Perfil:</span>
+            <select id="prompt-profile-select" class="select-inline">
+              <option value="strict_rag" selected>Supervivencia / RAG Estricto</option>
+              <option value="free_technical">Asistente Libre / Técnico</option>
+            </select>
+          </label>
+          <label class="toggle-label">
+            <input id="use-rag-checkbox" type="checkbox" checked>
+            <span>Inyectar manuales locales (RAG)</span>
+          </label>
+        </div>
         <button id="clear-btn" class="btn-secondary" type="button">Limpiar chat</button>
       </div>
 
       <div id="messages" class="messages">
         <div class="msg assistant">
           <div class="msg-role">ARK-AI · SISTEMA LOCAL</div>
-          <div class="msg-body">Consola lista en modo aislado (0 % red). Con el selector RAG activo se inyectarán automáticamente fragmentos verificados de la biblioteca local antes de responder.</div>
+          <div class="msg-body">Consola lista en modo aislado (0 % red). Podés alternar entre el perfil estricto anti-alucinación y el perfil técnico libre según el modelo seleccionado.</div>
         </div>
       </div>
 
@@ -646,10 +770,14 @@
       const searchBtn = document.getElementById('search-btn');
       const searchResultsEl = document.getElementById('search-results');
 
+      const modelsContainerEl = document.getElementById('models-container');
+      const modelsCountBadgeEl = document.getElementById('models-count-badge');
+
       const messagesEl = document.getElementById('messages');
       const chatForm = document.getElementById('chat-form');
       const promptInput = document.getElementById('prompt-input');
       const sendBtn = document.getElementById('send-btn');
+      const promptProfileSelect = document.getElementById('prompt-profile-select');
       const useRagCheckbox = document.getElementById('use-rag-checkbox');
       const clearBtn = document.getElementById('clear-btn');
       const refreshBtn = document.getElementById('refresh-btn');
@@ -689,7 +817,7 @@
           engineBadgeEl.className = 'badge missing';
           engineBadgeEl.textContent = 'MOTOR LLM · SIN ACTIVOS';
           warnings.push(
-            '<div><strong>Motor LLM no detectado (MissingAssets):</strong> La búsqueda FTS5 sin IA sigue disponible. Para habilitar el chat generativo ubicá:</div>' +
+            '<div><strong>Motor LLM no iniciado (MissingAssets):</strong> La búsqueda FTS5 sin IA sigue disponible. Para habilitar el chat generativo ubicá:</div>' +
             '<code>Motor: ' + escapeHtml(info.expected_engine) + '</code>' +
             '<code>Modelo: ' + escapeHtml(info.expected_model) + '</code>'
           );
@@ -705,7 +833,7 @@
         if (ragStatus && ragStatus.Ready) {
           ragBadgeEl.className = 'badge running';
           ragBadgeEl.textContent = 'BIBLIOTECA FTS5 · LISTA';
-          document.getElementById('rag-state-text').textContent = 'Activa (Ready)';
+          document.getElementById('rag-state-text').textContent = 'Solo lectura (Ready)';
           document.getElementById('rag-noai-text').textContent = 'Habilitado (0 % IA)';
           document.getElementById('rag-db-path').textContent = ragStatus.Ready.db_path;
         } else if (ragStatus && ragStatus.MissingDb) {
@@ -727,6 +855,134 @@
         } else {
           alertEl.className = 'alert-box';
           alertEl.innerHTML = '';
+        }
+      }
+
+      function compatibilityMeta(compat) {
+        if (compat === 'Optimal') return { cls: 'badge running', label: 'Óptimo' };
+        if (compat === 'Partial') return { cls: 'badge missing', label: 'Parcial' };
+        return { cls: 'badge error', label: 'Incompatible' };
+      }
+
+      async function loadModels() {
+        try {
+          const res = await fetch('/api/models');
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          const data = await res.json();
+          const models = data.models || [];
+          const activeModel = data.active_model;
+
+          modelsCountBadgeEl.textContent = models.length + ' modelo(s) detectado(s)';
+
+          if (models.length === 0) {
+            modelsContainerEl.innerHTML =
+              '<div class="empty-hint">No se encontraron archivos <code>*.gguf</code> en la carpeta <code>models/</code> junto al ejecutable.</div>';
+            return;
+          }
+
+          modelsContainerEl.innerHTML = '';
+          models.forEach(function (evalItem) {
+            const entry = evalItem.entry;
+            const plan = evalItem.plan;
+            const isActive = activeModel === entry.filename;
+            const isIncompatible = evalItem.compatibility === 'Incompatible';
+            const compat = compatibilityMeta(evalItem.compatibility);
+
+            const card = document.createElement('div');
+            card.className = 'model-item' + (isActive ? ' active-model' : '');
+
+            const top = document.createElement('div');
+            top.className = 'model-top';
+
+            const infoDiv = document.createElement('div');
+            const nameDiv = document.createElement('div');
+            nameDiv.className = 'model-name';
+            nameDiv.textContent = entry.display_name;
+            const metaDiv = document.createElement('div');
+            metaDiv.className = 'model-meta';
+            metaDiv.textContent =
+              entry.filename + ' · ' + entry.size_mb + ' MB · ' + entry.family + ' · ' + entry.specialty;
+            infoDiv.appendChild(nameDiv);
+            infoDiv.appendChild(metaDiv);
+
+            const badgesDiv = document.createElement('div');
+            badgesDiv.className = 'model-badges';
+            if (entry.abliterated) {
+              const abBadge = document.createElement('span');
+              abBadge.className = 'badge abliterated';
+              abBadge.textContent = 'Abliterated';
+              badgesDiv.appendChild(abBadge);
+            }
+            const cBadge = document.createElement('span');
+            cBadge.className = compat.cls;
+            cBadge.textContent = compat.label;
+            badgesDiv.appendChild(cBadge);
+
+            top.appendChild(infoDiv);
+            top.appendChild(badgesDiv);
+
+            const bottom = document.createElement('div');
+            bottom.className = 'model-bottom';
+
+            const noteSpan = document.createElement('span');
+            noteSpan.className = 'model-note';
+            noteSpan.textContent =
+              plan.backend + ' (-ngl ' + plan.gpu_layers + ', -c ' + plan.context_size + ') · ' + evalItem.note;
+
+            const switchBtn = document.createElement('button');
+            switchBtn.type = 'button';
+            switchBtn.className = 'btn-secondary';
+            if (isActive) {
+              switchBtn.textContent = 'Activo';
+              switchBtn.disabled = true;
+            } else if (isIncompatible) {
+              switchBtn.textContent = 'No soportado';
+              switchBtn.disabled = true;
+            } else {
+              switchBtn.textContent = 'Cambiar';
+              switchBtn.addEventListener('click', function () {
+                switchActiveModel(entry.filename, switchBtn);
+              });
+            }
+
+            bottom.appendChild(noteSpan);
+            bottom.appendChild(switchBtn);
+
+            card.appendChild(top);
+            card.appendChild(bottom);
+            modelsContainerEl.appendChild(card);
+          });
+        } catch (err) {
+          modelsCountBadgeEl.textContent = 'Error catálogo';
+          modelsContainerEl.innerHTML =
+            '<div class="empty-hint">No se pudo cargar /api/models: ' + escapeHtml(err.message) + '</div>';
+        }
+      }
+
+      async function switchActiveModel(filename, btnEl) {
+        const originalText = btnEl.textContent;
+        btnEl.disabled = true;
+        btnEl.textContent = 'Cambiando...';
+
+        try {
+          const res = await fetch('/api/engine/switch', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ filename: filename })
+          });
+          const payload = await res.json().catch(function () { return {}; });
+
+          if (!res.ok) {
+            alertEl.className = 'alert-box err visible';
+            alertEl.textContent = payload.error || ('No se pudo cambiar de modelo (HTTP ' + res.status + ').');
+          }
+
+          await refreshAll();
+        } catch (err) {
+          alertEl.className = 'alert-box err visible';
+          alertEl.textContent = 'Fallo durante hot-swap de modelo: ' + err.message;
+          btnEl.disabled = false;
+          btnEl.textContent = originalText;
         }
       }
 
@@ -761,7 +1017,8 @@
 
           document.getElementById('plan-tier').textContent =
             plan.tier + ' / ' + plan.backend;
-          document.getElementById('plan-model').textContent = plan.recommended_model;
+          document.getElementById('plan-model').textContent =
+            data.active_model || plan.recommended_model;
           document.getElementById('plan-params').textContent =
             plan.threads + ' hilos / ' + plan.gpu_layers + ' capas';
           document.getElementById('plan-ctx').textContent = plan.context_size + ' tokens';
@@ -776,9 +1033,13 @@
         }
       }
 
+      async function refreshAll() {
+        await Promise.all([loadStatus(), loadModels()]);
+      }
+
       async function runInstantSearch(query, limit) {
         searchBtn.disabled = true;
-        searchResultsEl.innerHTML = '<div class="empty-hint">Buscando en índice SQLite FTS5...</div>';
+        searchResultsEl.innerHTML = '<div class="empty-hint" style="text-align:center;">Buscando en índice SQLite FTS5...</div>';
 
         try {
           const params = new URLSearchParams({ q: query, limit: String(limit) });
@@ -796,7 +1057,7 @@
           const results = payload.results || [];
           if (results.length === 0) {
             searchResultsEl.innerHTML =
-              '<div class="empty-hint">No se encontraron fragmentos para <strong>' +
+              '<div class="empty-hint" style="text-align:center;">No se encontraron fragmentos para <strong>' +
               escapeHtml(query) +
               '</strong> en los manuales locales verificados.</div>';
             return;
@@ -896,7 +1157,7 @@
         appendChatMessage('user', text, false, null);
 
         sendBtn.disabled = true;
-        const pending = appendChatMessage('assistant', 'Consultando biblioteca y generando respuesta local...', false, null);
+        const pending = appendChatMessage('assistant', 'Procesando localmente...', false, null);
 
         try {
           const res = await fetch('/api/chat', {
@@ -904,7 +1165,8 @@
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               messages: chatHistory,
-              use_rag: useRagCheckbox.checked
+              use_rag: useRagCheckbox.checked,
+              prompt_profile: promptProfileSelect.value
             })
           });
 
@@ -915,7 +1177,7 @@
             pending.wrapper.remove();
             const errMsg = payload.error || ('Error HTTP ' + res.status + ' al consultar motor local.');
             appendChatMessage('assistant', errMsg, true, null);
-            await loadStatus();
+            await refreshAll();
             return;
           }
 
@@ -966,15 +1228,15 @@
         messagesEl.innerHTML = '';
         appendChatMessage(
           'assistant',
-          'Historial limpiado. El modo anti-alucinación permanece activo.',
+          'Historial limpiado. Perfil activo: ' + promptProfileSelect.options[promptProfileSelect.selectedIndex].text + '.',
           false,
           null
         );
       });
 
-      refreshBtn.addEventListener('click', loadStatus);
+      refreshBtn.addEventListener('click', refreshAll);
 
-      loadStatus();
+      refreshAll();
     })();
   </script>
 </body>

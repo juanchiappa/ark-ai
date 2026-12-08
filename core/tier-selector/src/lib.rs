@@ -3,6 +3,13 @@
 //! Traduce un [`HardwareProfile`] detectado localmente en un [`ExecutionPlan`] seguro y
 //! predecible para ejecutar `llama-server` o `bitnet.cpp` 100 % offline sin agotar memoria.
 
+mod catalog;
+
+pub use catalog::{
+    ModelCatalogEntry, ModelCompatibility, ModelEvaluation, discover_models,
+    evaluate_model_for_hardware,
+};
+
 use hw_probe::{GpuInfo, GpuVendor, HardwareProfile};
 use serde::{Deserialize, Serialize};
 
@@ -252,7 +259,7 @@ pub fn select_execution_plan(hw: &HardwareProfile) -> ExecutionPlan {
     }
 }
 
-fn best_nvidia_gpu(hw: &HardwareProfile) -> Option<&GpuInfo> {
+pub(crate) fn best_nvidia_gpu(hw: &HardwareProfile) -> Option<&GpuInfo> {
     hw.gpus
         .iter()
         .filter(|g| g.vendor == GpuVendor::Nvidia)
@@ -428,5 +435,198 @@ mod tests {
             ]
         );
         assert!(!args.iter().any(|arg| arg == "0.0.0.0"));
+    }
+
+    #[test]
+    fn evaluate_model_optimal_partial_and_incompatible_on_gtx_1650_host() {
+        let gtx_1650_host = HardwareProfile {
+            total_ram_mb: 16_174,
+            available_ram_mb: 8_000,
+            physical_cores: 6,
+            logical_cores: 12,
+            has_avx2: true,
+            has_avx512: false,
+            has_vulkan: true,
+            gpus: vec![GpuInfo {
+                name: "NVIDIA GeForce GTX 1650".to_string(),
+                vram_mb: 4_096,
+                vendor: GpuVendor::Nvidia,
+            }],
+        };
+
+        // 1) Modelo compacto 1.5B (~1.1 GB) -> Optimal (entra íntegro en 4 GB VRAM)
+        let small_entry = ModelCatalogEntry {
+            filename: "qwen2.5-1.5b-abliterated-q4_k_m.gguf".to_string(),
+            display_name: "Qwen 2.5 1.5B Abliterated".to_string(),
+            family: "Qwen".to_string(),
+            abliterated: true,
+            specialty: "Emergencia rápida".to_string(),
+            size_mb: 1_150,
+            min_ram_mb: 3_072,
+            recommended_vram_mb: 2_048,
+            context_size: Some(4096),
+        };
+        let eval_opt = evaluate_model_for_hardware(&gtx_1650_host, &small_entry);
+        assert_eq!(eval_opt.compatibility, ModelCompatibility::Optimal);
+        assert_eq!(eval_opt.plan.backend, ComputeBackend::Cuda);
+        assert_eq!(eval_opt.plan.gpu_layers, 99);
+        assert_eq!(eval_opt.plan.context_size, 4096);
+
+        // 2) Modelo 7B (~4.7 GB) en GTX 1650 4 GB -> Partial (offload parcial de capas CUDA)
+        let medium_entry = ModelCatalogEntry {
+            filename: "qwen2.5-7b-instruct-abliterated-q4_k_m.gguf".to_string(),
+            display_name: "Qwen 2.5 7B Abliterated".to_string(),
+            family: "Qwen".to_string(),
+            abliterated: true,
+            specialty: "Análisis técnico profundo".to_string(),
+            size_mb: 4_700,
+            min_ram_mb: 8_192,
+            recommended_vram_mb: 6_144,
+            context_size: Some(8192),
+        };
+        let eval_partial = evaluate_model_for_hardware(&gtx_1650_host, &medium_entry);
+        assert_eq!(eval_partial.compatibility, ModelCompatibility::Partial);
+        assert_eq!(eval_partial.plan.backend, ComputeBackend::Cuda);
+        assert!(eval_partial.plan.gpu_layers >= 8 && eval_partial.plan.gpu_layers <= 32);
+        assert_eq!(eval_partial.plan.context_size, 4096);
+
+        // 3) Modelo gigante 70B (min_ram_mb = 48 GB > 16 GB del host) -> Incompatible
+        let huge_entry = ModelCatalogEntry {
+            filename: "llama-3.3-70b-abliterated-q4_k_m.gguf".to_string(),
+            display_name: "Llama 3.3 70B Abliterated".to_string(),
+            family: "Llama".to_string(),
+            abliterated: true,
+            specialty: "Servidor pesado".to_string(),
+            size_mb: 42_000,
+            min_ram_mb: 49_152,
+            recommended_vram_mb: 48_000,
+            context_size: None,
+        };
+        let eval_incomp = evaluate_model_for_hardware(&gtx_1650_host, &huge_entry);
+        assert_eq!(eval_incomp.compatibility, ModelCompatibility::Incompatible);
+        assert_eq!(eval_incomp.plan.gpu_layers, 0);
+    }
+
+    #[test]
+    fn discover_models_combines_catalog_toml_and_unlisted_gguf_files() {
+        use std::fs;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let temp_dir = std::env::temp_dir().join(format!(
+            "ark_tier_selector_discover_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+        fs::create_dir_all(&temp_dir).unwrap();
+
+        let catalog_raw = r#"
+[[models]]
+filename = "alpha-cataloged.gguf"
+display_name = "Alpha Cataloged 3B"
+family = "Gemma"
+abliterated = true
+specialty = "Medicina y rescate"
+size_mb = 2200
+min_ram_mb = 4096
+recommended_vram_mb = 3500
+context_size = 4096
+"#;
+        fs::write(temp_dir.join("catalog.toml"), catalog_raw).unwrap();
+        fs::write(temp_dir.join("alpha-cataloged.gguf"), vec![0u8; 1024]).unwrap();
+        fs::write(
+            temp_dir.join("Qwen2.5-1.5B-ABLITERATED-Q4.gguf"),
+            vec![0u8; 2048],
+        )
+        .unwrap();
+        fs::write(temp_dir.join("ignore-notes.txt"), b"no es gguf").unwrap();
+
+        let hw = HardwareProfile {
+            total_ram_mb: 16_384,
+            available_ram_mb: 10_000,
+            physical_cores: 6,
+            logical_cores: 12,
+            has_avx2: true,
+            has_avx512: false,
+            has_vulkan: false,
+            gpus: vec![GpuInfo {
+                name: "NVIDIA RTX 3060".to_string(),
+                vram_mb: 12_288,
+                vendor: GpuVendor::Nvidia,
+            }],
+        };
+
+        let discovered = discover_models(&temp_dir, &hw);
+        let _ = fs::remove_dir_all(&temp_dir);
+
+        assert_eq!(discovered.len(), 2);
+
+        let cataloged = discovered
+            .iter()
+            .find(|m| m.entry.filename == "alpha-cataloged.gguf")
+            .unwrap();
+        assert_eq!(cataloged.entry.display_name, "Alpha Cataloged 3B");
+        assert_eq!(cataloged.entry.family, "Gemma");
+        assert!(cataloged.entry.abliterated);
+        assert_eq!(cataloged.compatibility, ModelCompatibility::Optimal);
+
+        let auto_detected = discovered
+            .iter()
+            .find(|m| m.entry.filename == "Qwen2.5-1.5B-ABLITERATED-Q4.gguf")
+            .unwrap();
+        assert_eq!(auto_detected.entry.family, "Qwen");
+        assert!(auto_detected.entry.abliterated);
+        assert!(auto_detected.entry.size_mb >= 1);
+        assert_eq!(auto_detected.compatibility, ModelCompatibility::Optimal);
+    }
+
+    #[test]
+    fn discover_models_works_without_catalog_toml_and_example_template_is_valid() {
+        use std::fs;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let temp_dir = std::env::temp_dir().join(format!(
+            "ark_tier_selector_nocatalog_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+        fs::create_dir_all(&temp_dir).unwrap();
+
+        fs::write(
+            temp_dir.join("mistral-7b-instruct-v0.3.gguf"),
+            vec![0u8; 4096],
+        )
+        .unwrap();
+
+        let hw = HardwareProfile {
+            total_ram_mb: 8_192,
+            available_ram_mb: 4_096,
+            physical_cores: 4,
+            logical_cores: 8,
+            has_avx2: true,
+            has_avx512: false,
+            has_vulkan: false,
+            gpus: Vec::new(),
+        };
+
+        let discovered = discover_models(&temp_dir, &hw);
+        let _ = fs::remove_dir_all(&temp_dir);
+
+        assert_eq!(discovered.len(), 1);
+        assert_eq!(discovered[0].entry.family, "Mistral");
+        assert!(!discovered[0].entry.abliterated);
+
+        // Validar que docs/catalog.example.toml parsea limpiamente con el esquema real
+        let example_raw = include_str!("../../../docs/catalog.example.toml");
+        let parsed: toml::Value = toml::from_str(example_raw).unwrap();
+        let models_arr = parsed["models"].as_array().unwrap();
+        assert_eq!(models_arr.len(), 3);
     }
 }

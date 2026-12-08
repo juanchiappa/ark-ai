@@ -4,8 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
-description = "Selección determinista de backend, modelo y flags de inferencia para ark-ai"
+description = "Selección determinista de backend, evaluación multi-modelo y flags de inferencia para ark-ai"
 
 [dependencies]
 hw-probe = { path = "../hw-probe" }
 serde.workspace = true
+toml = "0.8"

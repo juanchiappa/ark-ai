@@ -13,6 +13,7 @@ use anyhow::{Context, Result};
 use hw_probe::probe_hardware;
 use tier_selector::select_execution_plan;
 use tokio::net::TcpListener;
+use tokio::sync::Mutex as AsyncMutex;
 
 use crate::cli::parse_cli_args;
 use crate::engine::EngineSupervisor;
@@ -43,12 +44,15 @@ async fn main() -> Result<()> {
         "Diagnóstico de hardware completado"
     );
 
-    let supervisor = EngineSupervisor::spawn_or_degrade(&runtime_paths, &plan);
+    let supervisor = Arc::new(AsyncMutex::new(EngineSupervisor::spawn_or_degrade(
+        &runtime_paths,
+        &plan,
+    )));
     let (knowledge_base, rag_status) = open_rag_or_degrade(&runtime_paths.knowledge_db_path);
     let state = Arc::new(AppState::new(
         hardware,
-        plan,
-        supervisor,
+        runtime_paths,
+        Arc::clone(&supervisor),
         knowledge_base,
         rag_status,
     )?);
@@ -71,7 +75,7 @@ async fn main() -> Result<()> {
         .await
         .context("Fallo en el bucle principal del servidor HTTP local")?;
 
-    state.supervisor.shutdown().await;
+    supervisor.lock().await.shutdown().await;
     tracing::info!("ark-ai detenido limpiamente.");
     Ok(())
 }
