@@ -24,6 +24,11 @@ launcher_bin = "../target/release/launcher.exe"
 # automáticamente el índice `<out>/rag/knowledge.sqlite`.
 biblioteca_dir = "../biblioteca"
 
+# (Opcional) Catálogo descriptivo de modelos (`catalog.toml`).
+# Si se define, `usb-builder pack` valida su sintaxis TOML, lo copia en
+# `<out>/models/catalog.toml` y registra su hash en `<out>/CHECKSUMS.sha256`.
+catalog_path = "catalog.example.toml"
+
 # ------------------------------------------------------------------------------
 # Motores de Inferencia Portables (Opcional — lista `[[engines]]`)
 # ------------------------------------------------------------------------------

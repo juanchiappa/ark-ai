@@ -9,7 +9,7 @@ use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use hw_probe::HardwareProfile;
+use hw_probe::{HardwareProfile, MemoryTelemetry, probe_memory_fast};
 use rag_engine::{KnowledgeBase, SearchResult, format_rag_context};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -18,6 +18,7 @@ use tokio::sync::Mutex as AsyncMutex;
 
 use crate::engine::{EngineStatus, EngineSupervisor, LLAMA_SERVER_PORT};
 use crate::paths::RuntimePaths;
+use crate::sse::{spawn_llama_sse_proxy, sse_single_error};
 
 /// Interfaz web 100 % autocontenida embebida en el ejecutable.
 pub const INDEX_HTML: &str = include_str!("../assets/index.html");
@@ -254,6 +255,16 @@ pub fn build_upstream_chat_payload(
     profile: PromptProfile,
     rag_context: Option<&str>,
 ) -> Value {
+    build_upstream_chat_payload_with_stream(req, profile, rag_context, false)
+}
+
+/// Construye el payload JSON para `/v1/chat/completions` configurando explícitamente el flag `stream`.
+pub fn build_upstream_chat_payload_with_stream(
+    req: &ChatRequest,
+    profile: PromptProfile,
+    rag_context: Option<&str>,
+    stream: bool,
+) -> Value {
     let base_prompt = profile.base_system_prompt();
     let system_content = match rag_context {
         Some(ctx) => format!("{base_prompt}\n\n{ctx}"),
@@ -283,7 +294,7 @@ pub fn build_upstream_chat_payload(
     json!({
         "messages": messages,
         "temperature": temperature,
-        "stream": false
+        "stream": stream
     })
 }
 
@@ -292,15 +303,21 @@ pub fn build_router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/", get(serve_index))
         .route("/api/status", get(get_status))
+        .route("/api/telemetry", get(get_telemetry))
         .route("/api/models", get(get_models))
         .route("/api/engine/switch", post(post_engine_switch))
         .route("/api/search", get(get_search))
         .route("/api/chat", post(post_chat))
+        .route("/api/chat/stream", post(post_chat_stream))
         .with_state(state)
 }
 
 async fn serve_index() -> Html<&'static str> {
     Html(INDEX_HTML)
+}
+
+async fn get_telemetry() -> Json<MemoryTelemetry> {
+    Json(probe_memory_fast())
 }
 
 async fn get_status(State(state): State<Arc<AppState>>) -> Json<StatusResponse> {
@@ -612,6 +629,98 @@ async fn post_chat(
     }
 }
 
+async fn post_chat_stream(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<ChatRequest>,
+) -> axum::response::Response {
+    let profile = match PromptProfile::parse_optional(req.prompt_profile.as_deref()) {
+        Ok(p) => p,
+        Err(msg) => return sse_single_error(msg).into_response(),
+    };
+
+    let last_user_query = req
+        .messages
+        .iter()
+        .rev()
+        .find(|m| m.role.eq_ignore_ascii_case("user") && !m.content.trim().is_empty())
+        .map(|m| m.content.clone());
+
+    let has_any_non_system_msg = req
+        .messages
+        .iter()
+        .any(|m| !m.role.eq_ignore_ascii_case("system") && !m.content.trim().is_empty());
+
+    if !has_any_non_system_msg {
+        return sse_single_error(
+            "La solicitud debe incluir al menos un mensaje no vacío del usuario.".to_string(),
+        )
+        .into_response();
+    }
+
+    let current_status = {
+        let mut sup = state.supervisor.lock().await;
+        sup.status()
+    };
+
+    match current_status {
+        EngineStatus::Running => {}
+        EngineStatus::MissingAssets {
+            expected_engine,
+            expected_model,
+        } => {
+            return sse_single_error(format!(
+                "Motor LLM no disponible (MissingAssets). Podés usar la pestaña 'Búsqueda Instantánea (Sin IA)' mientras tanto, o ubicar el motor en `{expected_engine}` y el modelo en `{expected_model}`."
+            ))
+            .into_response();
+        }
+        EngineStatus::Error(detail) => {
+            return sse_single_error(format!("Motor LLM no disponible: {detail}")).into_response();
+        }
+    }
+
+    let use_rag = req.use_rag.unwrap_or(true);
+    let (rag_context_block, sources): (Option<String>, Vec<SearchResult>) = if use_rag
+        && let Some(ref query) = last_user_query
+    {
+        let guard = state
+            .knowledge_base
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        if let Some(ref kb) = *guard {
+            match kb.search_fts(query, RAG_CHAT_TOP_K) {
+                Ok(hits) => {
+                    if hits.is_empty() && profile == PromptProfile::FreeTechnical {
+                        (None, Vec::new())
+                    } else {
+                        let formatted = format_rag_context(&hits);
+                        (Some(formatted), hits)
+                    }
+                }
+                Err(err) => {
+                    tracing::warn!(error = %err, "Fallo al consultar FTS5 durante /api/chat/stream; continuando sin contexto RAG");
+                    (None, Vec::new())
+                }
+            }
+        } else {
+            (None, Vec::new())
+        }
+    } else {
+        (None, Vec::new())
+    };
+
+    let upstream_payload =
+        build_upstream_chat_payload_with_stream(&req, profile, rag_context_block.as_deref(), true);
+
+    spawn_llama_sse_proxy(
+        state.http_client.clone(),
+        state.engine_chat_url.clone(),
+        upstream_payload,
+        sources,
+    )
+    .into_response()
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -817,6 +926,31 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(chat_res.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
+
+        // GET /api/telemetry devuelve RAM válida de forma instantánea
+        let tele_res = client
+            .get(format!("{base_url}/api/telemetry"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(tele_res.status(), reqwest::StatusCode::OK);
+        let tele_body: MemoryTelemetry = tele_res.json().await.unwrap();
+        assert!(tele_body.total_ram_mb > 0);
+        assert!(tele_body.available_ram_mb <= tele_body.total_ram_mb);
+
+        // POST /api/chat/stream emite evento SSE `error` limpio cuando el motor está en MissingAssets
+        let stream_res = client
+            .post(format!("{base_url}/api/chat/stream"))
+            .json(&json!({
+                "messages": [{ "role": "user", "content": "Hola en stream" }]
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(stream_res.status(), reqwest::StatusCode::OK);
+        let sse_text = stream_res.text().await.unwrap();
+        assert!(sse_text.contains("event: error"));
+        assert!(sse_text.contains("MissingAssets"));
 
         server_handle.abort();
     }

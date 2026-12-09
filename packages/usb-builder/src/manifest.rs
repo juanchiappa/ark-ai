@@ -14,6 +14,7 @@ pub struct PackManifest {
     pub launcher_bin: PathBuf,
     pub launcher_sha256: Option<String>,
     pub biblioteca_dir: PathBuf,
+    pub catalog_path: Option<PathBuf>,
     #[serde(default)]
     pub engines: Vec<EngineAsset>,
     #[serde(default)]
@@ -54,6 +55,9 @@ impl PackManifest {
         let base_dir = manifest_path.parent().unwrap_or_else(|| Path::new("."));
         parsed.launcher_bin = resolve_against(base_dir, &parsed.launcher_bin);
         parsed.biblioteca_dir = resolve_against(base_dir, &parsed.biblioteca_dir);
+        if let Some(ref cat) = parsed.catalog_path {
+            parsed.catalog_path = Some(resolve_against(base_dir, cat));
+        }
 
         for engine in &mut parsed.engines {
             validate_single_segment(&engine.backend, "engines[].backend")?;

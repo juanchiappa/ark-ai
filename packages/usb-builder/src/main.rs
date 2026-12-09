@@ -263,4 +263,69 @@ sha256 = "{wrong_hash}"
         assert_eq!(r2.ingested, 0);
         assert_eq!(r2.skipped, 1);
     }
+
+    #[test]
+    fn pack_and_verify_includes_catalog_toml_and_rejects_invalid_toml() {
+        let tmp = TempUsbTestDir::new("catalog_pack");
+        let staging = tmp.path.join("staging");
+        let bib = staging.join("biblioteca");
+        fs::create_dir_all(&bib).unwrap();
+
+        fs::write(staging.join("launcher.exe"), b"DUMMY_LAUNCHER_V110").unwrap();
+        fs::write(bib.join("manual.md"), "Potabilización por hervor.").unwrap();
+
+        // 1) Probar rechazo cuando catalog_path contiene TOML malformado
+        let bad_catalog = staging.join("bad_catalog.toml");
+        fs::write(&bad_catalog, "[[models]\nfilename = [unclosed").unwrap();
+        let bad_manifest = staging.join("bad_manifest.toml");
+        fs::write(
+            &bad_manifest,
+            r#"
+launcher_bin = "launcher.exe"
+biblioteca_dir = "biblioteca"
+catalog_path = "bad_catalog.toml"
+"#,
+        )
+        .unwrap();
+        assert!(run_pack(&bad_manifest, &tmp.path.join("bad_out")).is_err());
+
+        // 2) Probar empaquetado + verificación SHA-256 con catalog.toml válido
+        let good_catalog = staging.join("catalog.toml");
+        fs::write(
+            &good_catalog,
+            r#"
+[[models]]
+filename = "qwen2.5-3b-abliterated.gguf"
+display_name = "Qwen 2.5 3B Abliterated"
+family = "Qwen"
+abliterated = true
+specialty = "Técnico offline"
+size_mb = 2100
+min_ram_mb = 4096
+recommended_vram_mb = 3072
+"#,
+        )
+        .unwrap();
+
+        let good_manifest = staging.join("manifest.toml");
+        fs::write(
+            &good_manifest,
+            r#"
+launcher_bin = "launcher.exe"
+biblioteca_dir = "biblioteca"
+catalog_path = "catalog.toml"
+"#,
+        )
+        .unwrap();
+
+        let usb_out = tmp.path.join("good_usb");
+        run_pack(&good_manifest, &usb_out).unwrap();
+
+        assert!(usb_out.join("models").join("catalog.toml").is_file());
+        let checksums = fs::read_to_string(usb_out.join(CHECKSUMS_FILENAME)).unwrap();
+        assert!(checksums.contains("  models/catalog.toml\n"));
+
+        let verify = run_verify(&usb_out).unwrap();
+        assert!(verify.verified_files >= 5);
+    }
 }

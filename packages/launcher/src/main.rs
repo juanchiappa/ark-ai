@@ -4,6 +4,7 @@ mod cli;
 mod engine;
 mod paths;
 mod server;
+mod sse;
 
 use std::net::SocketAddr;
 use std::process::{Command, Stdio};

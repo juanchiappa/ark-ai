@@ -13,7 +13,7 @@ Esta hoja de ruta registra los hitos completados hasta `v1.0.0` y define la evol
 
 ---
 
-## `v1.1.0` — Arsenal Multi-Modelo, Streaming y Telemetría *(En progreso)*
+## `v1.1.0` — Arsenal Multi-Modelo, Streaming y Telemetría *(Completado)*
 
 **Objetivo:** Soportar múltiples modelos cuantizados y abliterados en una misma unidad USB con evaluación automática de hardware, cambio en caliente y telemetría en tiempo real.
 
@@ -21,9 +21,9 @@ Esta hoja de ruta registra los hitos completados hasta `v1.0.0` y define la evol
 - [x] Evaluación dinámica de compatibilidad por hardware (`Optimal`, `Partial`, `Incompatible`) recalculando capas GPU (`-ngl`), hilos (`-t`) y contexto (`-c`).
 - [x] Hot-swap de motor `llama-server` en caliente (`GET /api/models` y `POST /api/engine/switch`) sin reiniciar `launcher`.
 - [x] Perfiles de prompt seleccionables: *Supervivencia / RAG Estricto* (`strict_rag`) y *Asistente Libre / Técnico* (`free_technical`).
-- [ ] Streaming de tokens mediante Server-Sent Events (SSE) + botón **Detener** generación en vivo.
-- [ ] Widget de telemetría local en tiempo real (`tokens/s` y consumo de RAM/VRAM).
-- [ ] Soporte de `catalog.toml` y empaquetado multi-modelo validado en `packages/usb-builder`.
+- [x] Streaming de tokens mediante Server-Sent Events (SSE) + botón **Detener** generación en vivo.
+- [x] Widget de telemetría local en tiempo real (`tokens/s`, `TTFT ms` y RAM libre/total vía `GET /api/telemetry`).
+- [x] Soporte de `catalog.toml` (`catalog_path`) y empaquetado multi-modelo validado por `SHA-256` en `packages/usb-builder`.
 
 ---
 

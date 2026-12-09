@@ -73,6 +73,31 @@ pub fn run_pack(manifest_path: &Path, out_dir: &Path) -> Result<PackReport> {
         );
     }
 
+    if let Some(ref catalog_src) = manifest.catalog_path {
+        if !catalog_src.is_file() {
+            bail!(
+                "El archivo catalog_path `{}` no existe o no es un archivo regular",
+                catalog_src.display()
+            );
+        }
+        let catalog_raw = fs::read_to_string(catalog_src)
+            .with_context(|| format!("No se pudo leer catalog_path `{}`", catalog_src.display()))?;
+        let parsed_catalog: toml::Value = toml::from_str(&catalog_raw).with_context(|| {
+            format!(
+                "El archivo catalog_path `{}` no contiene TOML válido",
+                catalog_src.display()
+            )
+        })?;
+        if let Some(models_val) = parsed_catalog.get("models")
+            && !models_val.is_array()
+        {
+            bail!(
+                "El campo `models` dentro de `{}` debe ser una lista `[[models]]`",
+                catalog_src.display()
+            );
+        }
+    }
+
     for engine in &manifest.engines {
         if !engine.source.is_file() {
             bail!(
@@ -159,7 +184,7 @@ pub fn run_pack(manifest_path: &Path, out_dir: &Path) -> Result<PackReport> {
         tracked_files.push(engine_dest);
     }
 
-    // 5. Copiar modelos opcionales
+    // 5. Copiar modelos opcionales y catalog.toml (si fue declarado)
     for model in &manifest.models {
         let model_dest = models_root.join(&model.filename);
         fs::copy(&model.source, &model_dest).with_context(|| {
@@ -170,6 +195,17 @@ pub fn run_pack(manifest_path: &Path, out_dir: &Path) -> Result<PackReport> {
             )
         })?;
         tracked_files.push(model_dest);
+    }
+
+    if let Some(ref catalog_src) = manifest.catalog_path {
+        let catalog_dest = models_root.join("catalog.toml");
+        fs::copy(catalog_src, &catalog_dest).with_context(|| {
+            format!(
+                "Error al copiar catalog_path hacia `{}`",
+                catalog_dest.display()
+            )
+        })?;
+        tracked_files.push(catalog_dest);
     }
 
     // 6. Copiar recursivamente biblioteca/

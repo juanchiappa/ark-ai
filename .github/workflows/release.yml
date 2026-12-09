@@ -48,7 +48,7 @@ jobs:
           cp target/release/usb-builder "${STAGE}/"
           chmod +x "${STAGE}/launcher" "${STAGE}/usb-builder"
           cp LICENSE README.md THIRD_PARTY_NOTICES.md "${STAGE}/"
-          cp docs/manifest.example.toml "${STAGE}/docs/"
+          cp docs/manifest.example.toml docs/catalog.example.toml "${STAGE}/docs/"
           tar -czvf "dist/${STAGE}.tar.gz" "${STAGE}"
 
       - name: Package Windows archive (.zip)
@@ -61,7 +61,7 @@ jobs:
           Copy-Item "target/release/launcher.exe" "$stage/"
           Copy-Item "target/release/usb-builder.exe" "$stage/"
           Copy-Item "LICENSE", "README.md", "THIRD_PARTY_NOTICES.md" "$stage/"
-          Copy-Item "docs/manifest.example.toml" "$stage/docs/"
+          Copy-Item "docs/manifest.example.toml", "docs/catalog.example.toml" "$stage/docs/"
           Compress-Archive -Path $stage -DestinationPath "dist/$stage.zip" -Force
 
       - name: Upload platform release archive

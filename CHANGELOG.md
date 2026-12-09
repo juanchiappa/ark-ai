@@ -6,6 +6,15 @@ El formato se basa en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-08
+
+### Added
+- **Catálogo Multi-Modelo y Evaluación Dinámica (`core/tier-selector`):** Soporte para `<usb>/models/catalog.toml` combinado con autodescubrimiento de archivos `*.gguf` en disco (detectando automáticamente modelos `abliterated`), evaluando compatibilidad frente al host (`Optimal`, `Partial` con offload híbrido anti-OOM o `Incompatible`) y plantilla `docs/catalog.example.toml`.
+- **Hot-Swap de Motor y Perfiles de Prompt (`packages/launcher`):** Nuevos endpoints `GET /api/models` y `POST /api/engine/switch` (con protección anti-*path traversal*) para cambiar el modelo `.gguf` y su backend en caliente sin reiniciar `launcher`, además del selector de `prompt_profile` (`strict_rag` anti-alucinación vs. `free_technical` para modelos abliterados).
+- **Streaming SSE en Vivo y Botón Detener (`POST /api/chat/stream`):** Transmisión incremental de eventos `sources`, `token`, `done` (`tokens`, `ttft_ms`, `elapsed_ms`, `tok_per_sec`) y `error`, abortando de inmediato la conexión TCP contra `llama-server` cuando el operador presiona **Detener** (`AbortController`), manteniendo intacto `POST /api/chat`.
+- **Telemetría Instantánea (`GET /api/telemetry` y `hw_probe::probe_memory_fast`):** Consulta sub-milisegundo de RAM libre/total (sin invocar `nvidia-smi`) integrada en la barra superior de telemetría en vivo de la UI web offline.
+- **Empaquetado de `catalog.toml` en `packages/usb-builder`:** Nuevo campo opcional `catalog_path` en `manifest.toml` con validación de sintaxis TOML previa, copia automática a `<dest_dir>/models/catalog.toml` e inclusión en `CHECKSUMS.sha256`.
+
 ## [1.0.0] - 2026-12-07
 
 ### Added

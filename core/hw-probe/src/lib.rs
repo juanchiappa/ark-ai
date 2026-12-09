@@ -38,6 +38,23 @@ pub struct HardwareProfile {
     pub gpus: Vec<GpuInfo>,
 }
 
+/// Instantánea ultraligera de memoria RAM actual (sin ejecutar subprocesos como `nvidia-smi`).
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MemoryTelemetry {
+    pub available_ram_mb: u64,
+    pub total_ram_mb: u64,
+}
+
+/// Consulta únicamente la RAM libre y total del host de forma instantánea (< 1 ms).
+pub fn probe_memory_fast() -> MemoryTelemetry {
+    let refresh = RefreshKind::nothing().with_memory(MemoryRefreshKind::everything());
+    let sys = System::new_with_specifics(refresh);
+    MemoryTelemetry {
+        available_ram_mb: sys.available_memory() / BYTES_PER_MB,
+        total_ram_mb: sys.total_memory() / BYTES_PER_MB,
+    }
+}
+
 /// Inspecciona el hardware del sistema anfitrión de forma local, rápida y sin acceso a red.
 pub fn probe_hardware() -> HardwareProfile {
     let refresh = RefreshKind::nothing()
@@ -237,6 +254,10 @@ mod tests {
             "logical_cores debe ser al menos 1, obtenido: {}",
             profile.logical_cores
         );
+
+        let mem = probe_memory_fast();
+        assert!(mem.total_ram_mb > 0);
+        assert!(mem.available_ram_mb <= mem.total_ram_mb);
     }
 
     #[test]

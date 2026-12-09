@@ -49,7 +49,7 @@
     header {
       background: var(--bg-panel);
       border-bottom: 1px solid var(--border);
-      padding: 0.85rem 1.25rem;
+      padding: 0.8rem 1.25rem;
     }
 
     .topbar {
@@ -60,6 +60,33 @@
       align-items: center;
       justify-content: space-between;
       gap: 0.75rem;
+    }
+
+    .telemetry-strip {
+      max-width: 1180px;
+      margin: 0.55rem auto 0;
+      padding-top: 0.5rem;
+      border-top: 1px dashed var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.6rem;
+      font-family: var(--font-mono);
+      font-size: 0.75rem;
+      color: var(--text-muted);
+    }
+
+    .telemetry-metrics {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.9rem;
+    }
+
+    .tele-val {
+      color: var(--accent);
+      font-weight: 600;
     }
 
     .brand {
@@ -203,7 +230,6 @@
       color: var(--text-muted);
     }
 
-    /* --- Panel Selector de Modelos --- */
     .models-list {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
@@ -425,6 +451,24 @@
       cursor: not-allowed;
     }
 
+    .btn-stop {
+      display: none;
+      background: var(--err-bg);
+      color: var(--err-text);
+      border: 1px solid var(--err-border);
+      border-radius: 4px;
+      padding: 0 1rem;
+      font-family: var(--font-mono);
+      font-size: 0.84rem;
+      font-weight: 600;
+      cursor: pointer;
+      min-height: 40px;
+    }
+
+    .btn-stop.visible {
+      display: inline-block;
+    }
+
     .search-bar {
       padding: 0.85rem 1rem;
       border-bottom: 1px solid var(--border);
@@ -618,6 +662,14 @@
         <span id="engine-badge" class="badge">Motor LLM: verificando...</span>
       </div>
     </div>
+    <div class="telemetry-strip" aria-label="Telemetría en vivo">
+      <span>TELEMETRÍA EN VIVO</span>
+      <div class="telemetry-metrics">
+        <span>Velocidad: <strong id="tele-tps" class="tele-val">— tok/s</strong></span>
+        <span>TTFT: <strong id="tele-ttft" class="tele-val">— ms</strong></span>
+        <span>RAM Libre: <strong id="tele-ram" class="tele-val">— / — MB</strong></span>
+      </div>
+    </div>
   </header>
 
   <main>
@@ -667,7 +719,6 @@
       </div>
     </section>
 
-    <!-- Selector de Modelos Locales (Hot-Swap) -->
     <section class="card" aria-label="Selector de Modelos GGUF">
       <div class="card-header-row">
         <div class="card-title">Selector de Modelos Locales (/models/*.gguf + catalog.toml)</div>
@@ -718,7 +769,7 @@
       </div>
     </section>
 
-    <!-- Pestaña 2: Chat con Biblioteca (RAG) -->
+    <!-- Pestaña 2: Chat con Biblioteca (RAG + Streaming SSE) -->
     <section id="pane-chat" class="workspace-pane" role="tabpanel">
       <div class="pane-toolbar">
         <div class="toolbar-controls">
@@ -740,7 +791,7 @@
       <div id="messages" class="messages">
         <div class="msg assistant">
           <div class="msg-role">ARK-AI · SISTEMA LOCAL</div>
-          <div class="msg-body">Consola lista en modo aislado (0 % red). Podés alternar entre el perfil estricto anti-alucinación y el perfil técnico libre según el modelo seleccionado.</div>
+          <div class="msg-body">Consola lista en modo aislado (0 % red) con streaming SSE activo. Podés detener cualquier generación en curso al instante con el botón Detener.</div>
         </div>
       </div>
 
@@ -751,6 +802,7 @@
           placeholder="Escribí una consulta offline (Enter para enviar, Shift+Enter para salto de línea)..."
           required
         ></textarea>
+        <button id="stop-btn" class="btn-stop" type="button">Detener</button>
         <button id="send-btn" class="btn-primary" type="submit">Enviar</button>
       </form>
     </section>
@@ -759,10 +811,16 @@
   <script>
     (function () {
       const chatHistory = [];
+      let activeAbortController = null;
+
       const tabBtnSearch = document.getElementById('tab-btn-search');
       const tabBtnChat = document.getElementById('tab-btn-chat');
       const paneSearch = document.getElementById('pane-search');
       const paneChat = document.getElementById('pane-chat');
+
+      const teleTpsEl = document.getElementById('tele-tps');
+      const teleTtftEl = document.getElementById('tele-ttft');
+      const teleRamEl = document.getElementById('tele-ram');
 
       const searchForm = document.getElementById('search-form');
       const searchInput = document.getElementById('search-input');
@@ -777,6 +835,7 @@
       const chatForm = document.getElementById('chat-form');
       const promptInput = document.getElementById('prompt-input');
       const sendBtn = document.getElementById('send-btn');
+      const stopBtn = document.getElementById('stop-btn');
       const promptProfileSelect = document.getElementById('prompt-profile-select');
       const useRagCheckbox = document.getElementById('use-rag-checkbox');
       const clearBtn = document.getElementById('clear-btn');
@@ -804,6 +863,19 @@
         const div = document.createElement('div');
         div.textContent = text;
         return div.innerHTML;
+      }
+
+      async function loadTelemetry() {
+        try {
+          const res = await fetch('/api/telemetry');
+          if (!res.ok) return;
+          const mem = await res.json();
+          teleRamEl.textContent = mem.available_ram_mb + ' / ' + mem.total_ram_mb + ' MB';
+          document.getElementById('hw-ram').textContent =
+            mem.available_ram_mb + ' MB / ' + mem.total_ram_mb + ' MB';
+        } catch (_) {
+          // Mantener última lectura disponible
+        }
       }
 
       function renderAlerts(engineStatus, ragStatus) {
@@ -960,6 +1032,9 @@
       }
 
       async function switchActiveModel(filename, btnEl) {
+        if (activeAbortController) {
+          activeAbortController.abort();
+        }
         const originalText = btnEl.textContent;
         btnEl.disabled = true;
         btnEl.textContent = 'Cambiando...';
@@ -998,6 +1073,8 @@
 
           document.getElementById('hw-ram').textContent =
             hw.available_ram_mb + ' MB / ' + hw.total_ram_mb + ' MB';
+          teleRamEl.textContent =
+            hw.available_ram_mb + ' / ' + hw.total_ram_mb + ' MB';
           document.getElementById('hw-cores').textContent =
             hw.physical_cores + ' físicos / ' + hw.logical_cores + ' lógicos';
 
@@ -1034,7 +1111,7 @@
       }
 
       async function refreshAll() {
-        await Promise.all([loadStatus(), loadModels()]);
+        await Promise.all([loadStatus(), loadModels(), loadTelemetry()]);
       }
 
       async function runInstantSearch(query, limit) {
@@ -1152,54 +1229,170 @@
         container.appendChild(chips);
       }
 
-      async function sendChatPrompt(text) {
+      function setStreamingUiState(streaming) {
+        sendBtn.disabled = streaming;
+        stopBtn.classList.toggle('visible', streaming);
+      }
+
+      function parseSseEventBlock(blockText) {
+        let eventName = 'message';
+        const dataLines = [];
+        const lines = blockText.split(/\r?\n/);
+
+        for (let i = 0; i < lines.length; i++) {
+          const line = lines[i];
+          if (line.indexOf('event:') === 0) {
+            eventName = line.slice(6).trim();
+          } else if (line.indexOf('data:') === 0) {
+            dataLines.push(line.slice(5).trim());
+          }
+        }
+
+        if (dataLines.length === 0) return null;
+        return { event: eventName, data: dataLines.join('\n') };
+      }
+
+      async function sendChatPromptStream(text) {
         chatHistory.push({ role: 'user', content: text });
         appendChatMessage('user', text, false, null);
 
-        sendBtn.disabled = true;
-        const pending = appendChatMessage('assistant', 'Procesando localmente...', false, null);
+        activeAbortController = new AbortController();
+        setStreamingUiState(true);
+
+        const pending = appendChatMessage('assistant', 'Conectando con motor local...', false, null);
+        let accumulated = '';
+        let receivedAnyToken = false;
+        let streamFailed = false;
+
+        function handleParsedEvent(evt) {
+          if (!evt) return;
+          let payload = {};
+          try {
+            payload = JSON.parse(evt.data);
+          } catch (_) {
+            return;
+          }
+
+          if (evt.event === 'sources') {
+            if (Array.isArray(payload) && payload.length > 0) {
+              renderMessageSources(pending.sourcesContainer, payload);
+            }
+          } else if (evt.event === 'token') {
+            if (typeof payload.content === 'string') {
+              if (!receivedAnyToken) {
+                receivedAnyToken = true;
+                pending.body.textContent = '';
+              }
+              accumulated += payload.content;
+              pending.body.textContent = accumulated;
+              messagesEl.scrollTop = messagesEl.scrollHeight;
+            }
+          } else if (evt.event === 'done') {
+            if (typeof payload.tok_per_sec === 'number') {
+              teleTpsEl.textContent = payload.tok_per_sec.toFixed(1) + ' tok/s';
+            }
+            if (typeof payload.ttft_ms === 'number') {
+              teleTtftEl.textContent = payload.ttft_ms + ' ms';
+            }
+          } else if (evt.event === 'error') {
+            streamFailed = true;
+            const errMsg = payload.error || 'Error reportado por el motor local.';
+            if (!receivedAnyToken) {
+              chatHistory.pop();
+              pending.wrapper.remove();
+            }
+            appendChatMessage('assistant', errMsg, true, null);
+          }
+        }
 
         try {
-          const res = await fetch('/api/chat', {
+          const res = await fetch('/api/chat/stream', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               messages: chatHistory,
               use_rag: useRagCheckbox.checked,
               prompt_profile: promptProfileSelect.value
-            })
+            }),
+            signal: activeAbortController.signal
           });
 
-          const payload = await res.json().catch(function () { return {}; });
-
-          if (!res.ok) {
+          if (!res.ok || !res.body) {
+            const errPayload = await res.json().catch(function () { return {}; });
             chatHistory.pop();
             pending.wrapper.remove();
-            const errMsg = payload.error || ('Error HTTP ' + res.status + ' al consultar motor local.');
-            appendChatMessage('assistant', errMsg, true, null);
+            appendChatMessage(
+              'assistant',
+              errPayload.error || ('Error HTTP ' + res.status + ' al abrir stream local.'),
+              true,
+              null
+            );
             await refreshAll();
             return;
           }
 
-          const reply = payload.reply ||
-            (payload.choices && payload.choices[0] && payload.choices[0].message && payload.choices[0].message.content) ||
-            'Respuesta vacía del motor local.';
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder('utf-8');
+          let buffer = '';
 
-          pending.body.textContent = reply;
-          if (payload.sources && payload.sources.length > 0) {
-            renderMessageSources(pending.sourcesContainer, payload.sources);
+          while (true) {
+            const step = await reader.read();
+            if (step.done) {
+              buffer += decoder.decode();
+              break;
+            }
+            buffer += decoder.decode(step.value, { stream: true });
+
+            let sepIdx;
+            while ((sepIdx = buffer.search(/\r?\n\r?\n/)) !== -1) {
+              const rawBlock = buffer.slice(0, sepIdx);
+              const afterSep = buffer.slice(sepIdx).replace(/^\r?\n\r?\n/, '');
+              buffer = afterSep;
+              handleParsedEvent(parseSseEventBlock(rawBlock));
+            }
           }
 
-          chatHistory.push({ role: 'assistant', content: reply });
+          if (buffer.trim().length > 0) {
+            handleParsedEvent(parseSseEventBlock(buffer));
+          }
+
+          if (!streamFailed) {
+            if (accumulated.length > 0) {
+              chatHistory.push({ role: 'assistant', content: accumulated });
+            } else {
+              pending.body.textContent = 'Respuesta vacía del motor local.';
+            }
+          }
         } catch (err) {
-          chatHistory.pop();
-          pending.wrapper.remove();
-          appendChatMessage('assistant', 'Fallo de comunicación con el servidor local: ' + err.message, true, null);
+          if (err && err.name === 'AbortError') {
+            if (accumulated.length > 0) {
+              accumulated += '\n\n[Generación detenida por el operador]';
+              pending.body.textContent = accumulated;
+              chatHistory.push({ role: 'assistant', content: accumulated });
+            } else {
+              chatHistory.pop();
+              pending.wrapper.remove();
+            }
+          } else {
+            if (!receivedAnyToken) {
+              chatHistory.pop();
+              pending.wrapper.remove();
+            }
+            appendChatMessage('assistant', 'Fallo de comunicación con el stream local: ' + err.message, true, null);
+          }
         } finally {
-          sendBtn.disabled = false;
+          activeAbortController = null;
+          setStreamingUiState(false);
           promptInput.focus();
+          loadTelemetry();
         }
       }
+
+      stopBtn.addEventListener('click', function () {
+        if (activeAbortController) {
+          activeAbortController.abort();
+        }
+      });
 
       searchForm.addEventListener('submit', function (ev) {
         ev.preventDefault();
@@ -1213,7 +1406,7 @@
         const text = promptInput.value.trim();
         if (!text || sendBtn.disabled) return;
         promptInput.value = '';
-        sendChatPrompt(text);
+        sendChatPromptStream(text);
       });
 
       promptInput.addEventListener('keydown', function (ev) {
@@ -1224,6 +1417,9 @@
       });
 
       clearBtn.addEventListener('click', function () {
+        if (activeAbortController) {
+          activeAbortController.abort();
+        }
         chatHistory.length = 0;
         messagesEl.innerHTML = '';
         appendChatMessage(
