@@ -4,11 +4,17 @@ use anyhow::{Context, Result, bail};
 
 pub const DEFAULT_PORT: u16 = 8080;
 
+pub const USAGE: &str =
+    "Uso: launcher [--port <u16>] [--no-browser] [--lan] [--pin <STRING>] [--no-auth]";
+
 /// Opciones de línea de comandos soportadas por `launcher`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CliOptions {
     pub port: u16,
     pub no_browser: bool,
+    pub lan: bool,
+    pub pin: Option<String>,
+    pub no_auth: bool,
 }
 
 impl Default for CliOptions {
@@ -16,6 +22,9 @@ impl Default for CliOptions {
         Self {
             port: DEFAULT_PORT,
             no_browser: false,
+            lan: false,
+            pin: None,
+            no_auth: false,
         }
     }
 }
@@ -33,6 +42,10 @@ where
         let arg = raw.as_ref();
         if arg == "--no-browser" {
             opts.no_browser = true;
+        } else if arg == "--lan" {
+            opts.lan = true;
+        } else if arg == "--no-auth" {
+            opts.no_auth = true;
         } else if arg == "--port" {
             let next = iter
                 .next()
@@ -40,9 +53,20 @@ where
             opts.port = parse_port(next.as_ref())?;
         } else if let Some(val) = arg.strip_prefix("--port=") {
             opts.port = parse_port(val)?;
+        } else if arg == "--pin" {
+            let next = iter
+                .next()
+                .context("Se esperaba un código PIN después de `--pin`")?;
+            opts.pin = Some(validate_pin(next.as_ref())?);
+        } else if let Some(val) = arg.strip_prefix("--pin=") {
+            opts.pin = Some(validate_pin(val)?);
         } else {
-            bail!("Argumento no reconocido: `{arg}`. Uso: launcher [--port <u16>] [--no-browser]");
+            bail!("Argumento no reconocido: `{arg}`. {USAGE}");
         }
+    }
+
+    if opts.pin.is_some() && opts.no_auth {
+        bail!("No se puede combinar `--pin` con `--no-auth`. {USAGE}");
     }
 
     Ok(opts)
@@ -58,32 +82,51 @@ fn parse_port(raw: &str) -> Result<u16> {
     Ok(port)
 }
 
+fn validate_pin(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        bail!("El valor de `--pin` no puede estar vacío");
+    }
+    if trimmed.len() > 64 {
+        bail!("El valor de `--pin` no puede superar los 64 caracteres");
+    }
+    Ok(trimmed.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn defaults_to_port_8080_and_browser_enabled() {
+    fn defaults_to_loopback_port_8080_and_browser_enabled() {
         let opts = parse_cli_args(Vec::<&str>::new()).unwrap();
         assert_eq!(opts.port, 8080);
         assert!(!opts.no_browser);
+        assert!(!opts.lan);
+        assert_eq!(opts.pin, None);
+        assert!(!opts.no_auth);
     }
 
     #[test]
-    fn parses_no_browser_and_custom_port() {
-        let opts = parse_cli_args(["--no-browser", "--port", "9090"]).unwrap();
+    fn parses_lan_pin_and_no_auth_options() {
+        let opts = parse_cli_args(["--lan", "--pin", "482910", "--port", "9090"]).unwrap();
+        assert!(opts.lan);
+        assert_eq!(opts.pin.as_deref(), Some("482910"));
         assert_eq!(opts.port, 9090);
-        assert!(opts.no_browser);
+        assert!(!opts.no_auth);
 
-        let opts_eq = parse_cli_args(["--port=7070"]).unwrap();
-        assert_eq!(opts_eq.port, 7070);
-        assert!(!opts_eq.no_browser);
+        let no_auth_opts = parse_cli_args(["--lan", "--no-auth", "--no-browser"]).unwrap();
+        assert!(no_auth_opts.lan);
+        assert!(no_auth_opts.no_auth);
+        assert!(no_auth_opts.no_browser);
     }
 
     #[test]
-    fn rejects_invalid_or_zero_port() {
+    fn rejects_conflicting_or_invalid_flags() {
         assert!(parse_cli_args(["--port", "0"]).is_err());
         assert!(parse_cli_args(["--port", "abc"]).is_err());
+        assert!(parse_cli_args(["--pin", "   "]).is_err());
+        assert!(parse_cli_args(["--lan", "--pin", "1234", "--no-auth"]).is_err());
         assert!(parse_cli_args(["--unknown"]).is_err());
     }
 }

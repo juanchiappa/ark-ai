@@ -1,13 +1,48 @@
-//! Streaming de tokens Server-Sent Events (SSE) desde `llama-server` hacia el navegador local.
+//! Streaming de tokens Server-Sent Events (SSE) con cola de inferencia (`Semaphore`) hacia el navegador.
 
 use std::convert::Infallible;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use axum::response::sse::{Event, KeepAlive, Sse};
 use futures_util::{Stream, StreamExt};
 use rag_engine::SearchResult;
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
+use tokio::sync::{Semaphore, mpsc};
+
+/// Guardián RAII para el contador atómico de peticiones esperando turno en la cola de inferencia.
+/// Garantiza que el contador siempre se decremente aunque el cliente corte la conexión mientras espera.
+pub struct QueueWaitGuard {
+    counter: Arc<AtomicUsize>,
+    active: bool,
+}
+
+impl QueueWaitGuard {
+    pub fn enter(counter: Arc<AtomicUsize>) -> (Self, usize) {
+        let position = counter.fetch_add(1, Ordering::SeqCst).saturating_add(1);
+        (
+            Self {
+                counter,
+                active: true,
+            },
+            position,
+        )
+    }
+
+    pub fn finish(&mut self) {
+        if self.active {
+            self.counter.fetch_sub(1, Ordering::SeqCst);
+            self.active = false;
+        }
+    }
+}
+
+impl Drop for QueueWaitGuard {
+    fn drop(&mut self) {
+        self.finish();
+    }
+}
 
 /// Resultado de parsear una línea individual del flujo SSE de `llama-server`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,20 +111,77 @@ pub fn sse_single_error(
     receiver_to_sse(rx)
 }
 
-/// Inicia el proxy SSE hacia `llama-server`, emitiendo `sources`, deltas `token` y métricas `done`.
+/// Inicia el proxy SSE hacia `llama-server` respetando la cola de concurrencia (`Semaphore` de 1 turno).
 ///
-/// Si el cliente aborta la petición (`AbortController`), el canal se cierra y se cancela de inmediato
-/// la conexión TCP contra `llama-server` para liberar CPU/GPU.
+/// - Si el motor está ocupado atendiendo a otro cliente LAN, emite primero un evento `queue`
+///   con la posición en cola (`position`) antes de adquirir el turno.
+/// - Una vez obtenido el permiso, emite `sources`, los deltas `token` y el resumen `done`.
 pub fn spawn_llama_sse_proxy(
     http_client: reqwest::Client,
     engine_chat_url: String,
     upstream_payload: Value,
     sources: Vec<SearchResult>,
+    inference_semaphore: Arc<Semaphore>,
+    waiting_in_queue: Arc<AtomicUsize>,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     let (tx, rx) = mpsc::channel::<Result<Event, Infallible>>(64);
 
+    // Intentar adquirir turno de forma inmediata antes de encolar para preservar orden exacto de llegada.
+    let immediate_permit = Arc::clone(&inference_semaphore).try_acquire_owned().ok();
+    let queued_ticket = if immediate_permit.is_none() {
+        Some(QueueWaitGuard::enter(Arc::clone(&waiting_in_queue)))
+    } else {
+        None
+    };
+
     tokio::spawn(async move {
-        // 1. Emitir fuentes RAG verificadas al inicio del stream
+        let _held_permit = match immediate_permit {
+            Some(permit) => permit,
+            None => {
+                let (mut wait_guard, position) = match queued_ticket {
+                    Some(ticket) => ticket,
+                    None => QueueWaitGuard::enter(Arc::clone(&waiting_in_queue)),
+                };
+
+                let queue_json = json!({
+                    "position": position,
+                    "message": "Esperando turno en el motor..."
+                })
+                .to_string();
+
+                if tx
+                    .send(Ok(Event::default().event("queue").data(queue_json)))
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+
+                let acquired = tokio::select! {
+                    _ = tx.closed() => {
+                        tracing::info!(position, "Cliente canceló mientras esperaba turno en cola LAN");
+                        return;
+                    }
+                    res = Arc::clone(&inference_semaphore).acquire_owned() => res,
+                };
+
+                wait_guard.finish();
+
+                match acquired {
+                    Ok(permit) => permit,
+                    Err(_) => {
+                        let _ = tx
+                            .send(Ok(Event::default().event("error").data(
+                                json!({ "error": "Cola de inferencia cerrada." }).to_string(),
+                            )))
+                            .await;
+                        return;
+                    }
+                }
+            }
+        };
+
+        // 1. Emitir fuentes RAG verificadas al iniciar nuestro turno real
         let sources_json = serde_json::to_string(&sources).unwrap_or_else(|_| "[]".to_string());
         if tx
             .send(Ok(Event::default().event("sources").data(sources_json)))
@@ -206,7 +298,6 @@ pub fn spawn_llama_sse_proxy(
             }
         }
 
-        // Procesar remanente final si el stream cerró sin salto de línea
         if !reached_done && !line_buf.is_empty() {
             let line_str = String::from_utf8_lossy(&line_buf);
             if let LlamaSseLine::Token(delta) = parse_llama_sse_line(&line_str) {

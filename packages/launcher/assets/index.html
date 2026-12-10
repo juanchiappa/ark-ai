@@ -469,6 +469,165 @@
       display: inline-block;
     }
 
+    .btn-lan {
+      display: none;
+      align-items: center;
+      gap: 0.35rem;
+      background: var(--accent-dim);
+      border: 1px solid var(--accent);
+      color: var(--accent);
+      font-family: var(--font-mono);
+      font-size: 0.74rem;
+      font-weight: 600;
+      padding: 0.26rem 0.62rem;
+      border-radius: 4px;
+      cursor: pointer;
+    }
+
+    .btn-lan.visible {
+      display: inline-flex;
+    }
+
+    .btn-lan:hover {
+      background: rgba(56, 189, 248, 0.24);
+    }
+
+    .modal-backdrop {
+      display: none;
+      position: fixed;
+      inset: 0;
+      z-index: 50;
+      background: rgba(5, 8, 11, 0.82);
+      align-items: center;
+      justify-content: center;
+      padding: 1rem;
+    }
+
+    .modal-backdrop.visible {
+      display: flex;
+    }
+
+    .modal-card {
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      width: 100%;
+      max-width: 430px;
+      padding: 1.15rem 1.25rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.85rem;
+      box-shadow: 0 18px 40px rgba(0, 0, 0, 0.55);
+    }
+
+    .modal-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+    }
+
+    .modal-title {
+      font-family: var(--font-mono);
+      font-size: 0.92rem;
+      font-weight: 700;
+      color: var(--text-main);
+    }
+
+    .modal-sub {
+      font-size: 0.82rem;
+      color: var(--text-muted);
+    }
+
+    .qr-box {
+      align-self: center;
+      background: #ffffff;
+      padding: 0.65rem;
+      border-radius: 6px;
+      width: 216px;
+      height: 216px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .qr-box svg {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    .lan-field {
+      background: var(--bg-base);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      padding: 0.55rem 0.75rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.2rem;
+    }
+
+    .lan-field-label {
+      font-family: var(--font-mono);
+      font-size: 0.7rem;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--text-muted);
+    }
+
+    .lan-field-val {
+      font-family: var(--font-mono);
+      font-size: 0.9rem;
+      font-weight: 600;
+      color: var(--accent);
+      word-break: break-all;
+    }
+
+    .lan-pin-val {
+      font-family: var(--font-mono);
+      font-size: 1.25rem;
+      font-weight: 700;
+      letter-spacing: 0.18em;
+      color: var(--ok-text);
+    }
+
+    .pin-form {
+      display: flex;
+      flex-direction: column;
+      gap: 0.65rem;
+    }
+
+    .pin-input {
+      background: var(--bg-base);
+      color: var(--text-main);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 0.65rem 0.8rem;
+      font-family: var(--font-mono);
+      font-size: 1.05rem;
+      text-align: center;
+      letter-spacing: 0.16em;
+    }
+
+    .pin-input:focus {
+      outline: none;
+      border-color: var(--accent);
+    }
+
+    .pin-error {
+      display: none;
+      font-size: 0.8rem;
+      color: var(--err-text);
+      background: var(--err-bg);
+      border: 1px solid var(--err-border);
+      border-radius: 4px;
+      padding: 0.45rem 0.65rem;
+    }
+
+    .pin-error.visible {
+      display: block;
+    }
+
     .search-bar {
       padding: 0.85rem 1rem;
       border-bottom: 1px solid var(--border);
@@ -654,9 +813,10 @@
     <div class="topbar">
       <div class="brand">
         <span class="brand-title">ARK-AI</span>
-        <span class="brand-sub">Estación Portable 100 % Offline · Loopback 127.0.0.1</span>
+        <span id="brand-sub-text" class="brand-sub">Estación Portable 100 % Offline · Loopback 127.0.0.1</span>
       </div>
       <div class="status-badges">
+        <button id="lan-qr-btn" class="btn-lan" type="button">Modo LAN / QR</button>
         <button id="refresh-btn" class="btn-secondary" type="button">Actualizar estado</button>
         <span id="rag-badge" class="badge">Biblioteca: verificando...</span>
         <span id="engine-badge" class="badge">Motor LLM: verificando...</span>
@@ -808,6 +968,54 @@
     </section>
   </main>
 
+  <!-- Modal de Acceso LAN y Código QR SVG 100 % Offline -->
+  <div id="lan-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="lan-modal-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <span id="lan-modal-title" class="modal-title">MODO SERVIDOR LAN · QR OFFLINE</span>
+        <button id="lan-modal-close" class="btn-secondary" type="button">Cerrar</button>
+      </div>
+      <p class="modal-sub">
+        Escaneá este código QR desde celulares o tablets conectados a la misma red Wi-Fi / Ethernet local (0 % Internet).
+      </p>
+      <div id="lan-qr-container" class="qr-box" aria-label="Código QR de conexión LAN"></div>
+      <div class="lan-field">
+        <span class="lan-field-label">Dirección en Red Local</span>
+        <span id="lan-url-text" class="lan-field-val">—</span>
+      </div>
+      <div class="lan-field">
+        <span class="lan-field-label">PIN de Acceso para Dispositivos</span>
+        <span id="lan-pin-text" class="lan-pin-val">—</span>
+        <span id="lan-pin-note" class="modal-sub" style="font-size:0.74rem;"></span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Pantalla de Autenticación por PIN para Clientes Remotos LAN -->
+  <div id="pin-auth-overlay" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="pin-modal-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <span id="pin-modal-title" class="modal-title">ARK-AI · ACCESO LAN PROTEGIDO</span>
+      </div>
+      <p class="modal-sub">
+        Ingresá el PIN de acceso mostrado en la consola o ventana QR del equipo anfitrión para usar la biblioteca y el asistente offline.
+      </p>
+      <form id="pin-auth-form" class="pin-form">
+        <input
+          id="pin-input"
+          class="pin-input"
+          type="password"
+          inputmode="numeric"
+          autocomplete="one-time-code"
+          placeholder="PIN DE ACCESO"
+          required
+        >
+        <div id="pin-error-msg" class="pin-error" role="alert"></div>
+        <button id="pin-submit-btn" class="btn-primary" type="submit">Desbloquear consola</button>
+      </form>
+    </div>
+  </div>
+
   <script>
     (function () {
       const chatHistory = [];
@@ -844,6 +1052,138 @@
       const engineBadgeEl = document.getElementById('engine-badge');
       const ragBadgeEl = document.getElementById('rag-badge');
       const alertEl = document.getElementById('status-alert');
+      const brandSubTextEl = document.getElementById('brand-sub-text');
+
+      const lanQrBtn = document.getElementById('lan-qr-btn');
+      const lanModalEl = document.getElementById('lan-modal');
+      const lanModalCloseBtn = document.getElementById('lan-modal-close');
+      const lanQrContainerEl = document.getElementById('lan-qr-container');
+      const lanUrlTextEl = document.getElementById('lan-url-text');
+      const lanPinTextEl = document.getElementById('lan-pin-text');
+      const lanPinNoteEl = document.getElementById('lan-pin-note');
+
+      const pinAuthOverlayEl = document.getElementById('pin-auth-overlay');
+      const pinAuthForm = document.getElementById('pin-auth-form');
+      const pinInputEl = document.getElementById('pin-input');
+      const pinSubmitBtn = document.getElementById('pin-submit-btn');
+      const pinErrorMsgEl = document.getElementById('pin-error-msg');
+
+      function showPinOverlay(customMessage) {
+        lanModalEl.classList.remove('visible');
+        pinAuthOverlayEl.classList.add('visible');
+        if (customMessage) {
+          pinErrorMsgEl.textContent = customMessage;
+          pinErrorMsgEl.classList.add('visible');
+        } else {
+          pinErrorMsgEl.textContent = '';
+          pinErrorMsgEl.classList.remove('visible');
+        }
+        setTimeout(function () { pinInputEl.focus(); }, 30);
+      }
+
+      function hidePinOverlay() {
+        pinAuthOverlayEl.classList.remove('visible');
+        pinErrorMsgEl.textContent = '';
+        pinErrorMsgEl.classList.remove('visible');
+      }
+
+      async function loadLanInfo() {
+        try {
+          const res = await fetch('/api/lan-info');
+          if (!res.ok) return;
+          const info = await res.json();
+
+          if (info.lan_enabled) {
+            lanQrBtn.classList.add('visible');
+            brandSubTextEl.textContent = 'Estación Portable 100 % Offline · Servidor LAN Activo';
+          } else {
+            lanQrBtn.classList.remove('visible');
+            brandSubTextEl.textContent = 'Estación Portable 100 % Offline · Loopback 127.0.0.1';
+          }
+
+          lanUrlTextEl.textContent = info.url || 'Interfaz LAN IPv4 no detectada (usar IP local del equipo)';
+
+          if (info.qr_svg && info.qr_svg.indexOf('<svg') !== -1) {
+            lanQrContainerEl.innerHTML = info.qr_svg;
+          } else {
+            lanQrContainerEl.innerHTML =
+              '<span style="color:#12171d;font-size:0.78rem;text-align:center;font-family:monospace;">QR no disponible sin ruta IPv4 LAN</span>';
+          }
+
+          if (!info.auth_required) {
+            lanPinTextEl.textContent = 'SIN PIN (--no-auth)';
+            lanPinTextEl.style.color = 'var(--warn-text)';
+            lanPinNoteEl.textContent = 'Acceso abierto a cualquier dispositivo en la red local.';
+          } else if (info.pin_hint) {
+            lanPinTextEl.textContent = info.pin_hint;
+            lanPinTextEl.style.color = 'var(--ok-text)';
+            lanPinNoteEl.textContent = 'Visible únicamente en el equipo anfitrión (127.0.0.1).';
+          } else {
+            lanPinTextEl.textContent = '••••••';
+            lanPinTextEl.style.color = 'var(--text-muted)';
+            lanPinNoteEl.textContent = 'Consultá el PIN en la pantalla del equipo anfitrión.';
+          }
+        } catch (_) {
+          // Ignorar errores transitorios al consultar estado LAN
+        }
+      }
+
+      lanQrBtn.addEventListener('click', function () {
+        loadLanInfo();
+        lanModalEl.classList.add('visible');
+      });
+
+      lanModalCloseBtn.addEventListener('click', function () {
+        lanModalEl.classList.remove('visible');
+      });
+
+      lanModalEl.addEventListener('click', function (ev) {
+        if (ev.target === lanModalEl) {
+          lanModalEl.classList.remove('visible');
+        }
+      });
+
+      document.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Escape' && lanModalEl.classList.contains('visible')) {
+          lanModalEl.classList.remove('visible');
+        }
+      });
+
+      pinAuthForm.addEventListener('submit', async function (ev) {
+        ev.preventDefault();
+        const candidatePin = pinInputEl.value.trim();
+        if (!candidatePin || pinSubmitBtn.disabled) return;
+
+        pinSubmitBtn.disabled = true;
+        pinErrorMsgEl.classList.remove('visible');
+
+        try {
+          const res = await fetch('/api/auth/pin', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ pin: candidatePin })
+          });
+          const payload = await res.json().catch(function () { return {}; });
+
+          if (!res.ok) {
+            pinErrorMsgEl.textContent = payload.error || 'PIN incorrecto.';
+            pinErrorMsgEl.classList.add('visible');
+            pinInputEl.select();
+            return;
+          }
+
+          pinInputEl.value = '';
+          hidePinOverlay();
+          alertEl.className = 'alert-box';
+          alertEl.innerHTML = '';
+          await refreshAll();
+        } catch (err) {
+          pinErrorMsgEl.textContent = 'No se pudo validar el PIN en la red local: ' + err.message;
+          pinErrorMsgEl.classList.add('visible');
+        } finally {
+          pinSubmitBtn.disabled = false;
+        }
+      });
 
       function switchTab(mode) {
         const isSearch = mode === 'search';
@@ -939,6 +1279,10 @@
       async function loadModels() {
         try {
           const res = await fetch('/api/models');
+          if (res.status === 401) {
+            showPinOverlay();
+            return;
+          }
           if (!res.ok) throw new Error('HTTP ' + res.status);
           const data = await res.json();
           const models = data.models || [];
@@ -1047,6 +1391,12 @@
           });
           const payload = await res.json().catch(function () { return {}; });
 
+          if (res.status === 401) {
+            showPinOverlay('Sesión LAN requerida para cambiar de modelo.');
+            btnEl.disabled = false;
+            btnEl.textContent = originalText;
+            return;
+          }
           if (!res.ok) {
             alertEl.className = 'alert-box err visible';
             alertEl.textContent = payload.error || ('No se pudo cambiar de modelo (HTTP ' + res.status + ').');
@@ -1064,9 +1414,14 @@
       async function loadStatus() {
         try {
           const res = await fetch('/api/status');
+          if (res.status === 401) {
+            showPinOverlay();
+            return;
+          }
           if (!res.ok) {
             throw new Error('HTTP ' + res.status);
           }
+          hidePinOverlay();
           const data = await res.json();
           const hw = data.hardware;
           const plan = data.plan;
@@ -1111,7 +1466,7 @@
       }
 
       async function refreshAll() {
-        await Promise.all([loadStatus(), loadModels(), loadTelemetry()]);
+        await Promise.all([loadLanInfo(), loadStatus(), loadModels(), loadTelemetry()]);
       }
 
       async function runInstantSearch(query, limit) {
@@ -1121,6 +1476,10 @@
         try {
           const params = new URLSearchParams({ q: query, limit: String(limit) });
           const res = await fetch('/api/search?' + params.toString());
+          if (res.status === 401) {
+            showPinOverlay('Ingresá el PIN para consultar la biblioteca en red local.');
+            return;
+          }
           const payload = await res.json().catch(function () { return {}; });
 
           if (!res.ok) {
@@ -1273,7 +1632,13 @@
             return;
           }
 
-          if (evt.event === 'sources') {
+          if (evt.event === 'queue') {
+            if (!receivedAnyToken) {
+              const pos = typeof payload.position === 'number' ? payload.position : 1;
+              const waitMsg = payload.message || 'Esperando turno en el motor...';
+              pending.body.textContent = waitMsg + ' (Turno en cola: #' + pos + ')';
+            }
+          } else if (evt.event === 'sources') {
             if (Array.isArray(payload) && payload.length > 0) {
               renderMessageSources(pending.sourcesContainer, payload);
             }
@@ -1316,6 +1681,13 @@
             }),
             signal: activeAbortController.signal
           });
+
+          if (res.status === 401) {
+            chatHistory.pop();
+            pending.wrapper.remove();
+            showPinOverlay('Ingresá el PIN para enviar consultas en Modo LAN.');
+            return;
+          }
 
           if (!res.ok || !res.body) {
             const errPayload = await res.json().catch(function () { return {}; });

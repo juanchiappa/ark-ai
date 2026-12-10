@@ -60,8 +60,8 @@ mod tests {
 
     use crate::checksum::compute_file_sha256;
     use crate::packager::{
-        CHECKSUMS_FILENAME, LINUX_SH_FILENAME, WINDOWS_BAT_FILENAME, run_index, run_pack,
-        run_verify,
+        CHECKSUMS_FILENAME, LINUX_LAN_SH_FILENAME, LINUX_SH_FILENAME, WINDOWS_BAT_FILENAME,
+        WINDOWS_LAN_BAT_FILENAME, run_index, run_pack, run_verify,
     };
 
     struct TempUsbTestDir {
@@ -144,10 +144,20 @@ sha256 = "{model_sha}"
         assert!(linux_sh.contains("\"$(dirname \"$0\")/launcher\""));
         assert!(!linux_sh.contains('\r'));
 
+        let win_lan_bat = fs::read_to_string(usb_out.join(WINDOWS_LAN_BAT_FILENAME)).unwrap();
+        assert!(win_lan_bat.contains("\"%~dp0launcher.exe\" --lan"));
+        assert!(win_lan_bat.contains("\r\n"));
+
+        let linux_lan_sh = fs::read_to_string(usb_out.join(LINUX_LAN_SH_FILENAME)).unwrap();
+        assert!(linux_lan_sh.contains("\"$(dirname \"$0\")/launcher\" --lan"));
+        assert!(!linux_lan_sh.contains('\r'));
+
         let checksums_raw = fs::read_to_string(usb_out.join(CHECKSUMS_FILENAME)).unwrap();
         assert!(checksums_raw.contains("  rag/knowledge.sqlite\n"));
         assert!(checksums_raw.contains("  models/tier2-standard.gguf\n"));
         assert!(checksums_raw.contains("  engines/cuda/llama-server.exe\n"));
+        assert!(checksums_raw.contains(&format!("  {WINDOWS_LAN_BAT_FILENAME}\n")));
+        assert!(checksums_raw.contains(&format!("  {LINUX_LAN_SH_FILENAME}\n")));
 
         // Confirmar que knowledge.sqlite contiene el manual indexado
         {

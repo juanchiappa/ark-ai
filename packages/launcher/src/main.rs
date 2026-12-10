@@ -1,7 +1,8 @@
-//! Punto de entrada portable de `ark-ai` (0 % red en runtime, cero instalación en el host).
+//! Punto de entrada portable de `ark-ai` (0 % red externa en runtime, cero instalación en el host).
 
 mod cli;
 mod engine;
+mod lan;
 mod paths;
 mod server;
 mod sse;
@@ -18,6 +19,7 @@ use tokio::sync::Mutex as AsyncMutex;
 
 use crate::cli::parse_cli_args;
 use crate::engine::EngineSupervisor;
+use crate::lan::LanRuntimeConfig;
 use crate::paths::resolve_runtime_paths;
 use crate::server::{AppState, build_router, open_rag_or_degrade};
 
@@ -29,6 +31,7 @@ async fn main() -> Result<()> {
         .init();
 
     let cli = parse_cli_args(std::env::args().skip(1))?;
+    let lan_config = LanRuntimeConfig::from_cli(&cli);
 
     let hardware = probe_hardware();
     let plan = select_execution_plan(&hardware);
@@ -45,6 +48,25 @@ async fn main() -> Result<()> {
         "Diagnóstico de hardware completado"
     );
 
+    if lan_config.lan_enabled {
+        let lan_display_url = lan_config
+            .lan_url
+            .as_deref()
+            .unwrap_or("http://<IP_LOCAL> (verificá adaptador Wi-Fi/Ethernet)");
+        if cli.no_auth {
+            tracing::warn!(
+                lan_url = %lan_display_url,
+                "ADVERTENCIA DE SEGURIDAD: Modo Servidor LAN activo con `--no-auth`. Cualquier dispositivo en la red local puede acceder sin PIN."
+            );
+        } else if let Some(ref pin) = lan_config.pin {
+            tracing::info!(
+                lan_url = %lan_display_url,
+                pin = %pin,
+                "Modo Servidor LAN activo (llama-server permanece aislado en 127.0.0.1:8081)"
+            );
+        }
+    }
+
     let supervisor = Arc::new(AsyncMutex::new(EngineSupervisor::spawn_or_degrade(
         &runtime_paths,
         &plan,
@@ -56,25 +78,39 @@ async fn main() -> Result<()> {
         Arc::clone(&supervisor),
         knowledge_base,
         rag_status,
+        lan_config,
     )?);
     let app = build_router(Arc::clone(&state));
 
-    let bind_addr = SocketAddr::from(([127, 0, 0, 1], cli.port));
+    let bind_ip = if cli.lan {
+        [0, 0, 0, 0]
+    } else {
+        [127, 0, 0, 1]
+    };
+    let bind_addr = SocketAddr::from((bind_ip, cli.port));
     let listener = TcpListener::bind(bind_addr)
         .await
-        .with_context(|| format!("No se pudo enlazar el servidor local en http://{bind_addr}"))?;
+        .with_context(|| format!("No se pudo enlazar el servidor HTTP en http://{bind_addr}"))?;
 
-    let local_url = format!("http://{bind_addr}");
-    tracing::info!(url = %local_url, "Consola web offline disponible (Ctrl+C para detener)");
+    // El navegador en el equipo anfitrión siempre abre loopback 127.0.0.1 para operar como administrador local.
+    let host_loopback_url = format!("http://127.0.0.1:{}", cli.port);
+    tracing::info!(
+        bind = %bind_addr,
+        host_url = %host_loopback_url,
+        "Consola web offline disponible (Ctrl+C para detener)"
+    );
 
     if !cli.no_browser {
-        open_local_browser(&local_url);
+        open_local_browser(&host_loopback_url);
     }
 
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await
-        .context("Fallo en el bucle principal del servidor HTTP local")?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await
+    .context("Fallo en el bucle principal del servidor HTTP")?;
 
     supervisor.lock().await.shutdown().await;
     tracing::info!("ark-ai detenido limpiamente.");

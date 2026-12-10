@@ -15,6 +15,8 @@ use crate::manifest::PackManifest;
 pub const CHECKSUMS_FILENAME: &str = "CHECKSUMS.sha256";
 pub const WINDOWS_BAT_FILENAME: &str = "INICIAR_WINDOWS.bat";
 pub const LINUX_SH_FILENAME: &str = "iniciar_linux.sh";
+pub const WINDOWS_LAN_BAT_FILENAME: &str = "INICIAR_SERVIDOR_LAN_WINDOWS.bat";
+pub const LINUX_LAN_SH_FILENAME: &str = "iniciar_servidor_lan_linux.sh";
 
 /// Contenido de `INICIAR_WINDOWS.bat` forzando saltos de línea CRLF (`\r\n`).
 const WINDOWS_BAT_CONTENT: &str = "\
@@ -29,6 +31,20 @@ const LINUX_SH_CONTENT: &str = "\
 #!/usr/bin/env sh\n\
 set -eu\n\
 exec \"$(dirname \"$0\")/launcher\" \"$@\"\n";
+
+/// Contenido de `INICIAR_SERVIDOR_LAN_WINDOWS.bat` forzando saltos de línea CRLF (`\r\n`).
+const WINDOWS_LAN_BAT_CONTENT: &str = "\
+@echo off\r\n\
+setlocal\r\n\
+echo Iniciando ark-ai en Modo Servidor LAN 100%% offline (llama-server aislado en 127.0.0.1)...\r\n\
+\"%~dp0launcher.exe\" --lan %*\r\n\
+endlocal\r\n";
+
+/// Contenido de `iniciar_servidor_lan_linux.sh` forzando saltos de línea LF (`\n`).
+const LINUX_LAN_SH_CONTENT: &str = "\
+#!/usr/bin/env sh\n\
+set -eu\n\
+exec \"$(dirname \"$0\")/launcher\" --lan \"$@\"\n";
 
 /// Resumen devuelto por `usb-builder pack`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -227,7 +243,7 @@ pub fn run_pack(manifest_path: &Path, out_dir: &Path) -> Result<PackReport> {
     };
     tracked_files.push(db_dest);
 
-    // 8. Generar scripts plug-and-play (CRLF para Windows, LF + chmod +x para Linux)
+    // 8. Generar scripts plug-and-play locales y LAN (CRLF para Windows, LF + chmod +x para Linux)
     let win_bat_path = out_dir.join(WINDOWS_BAT_FILENAME);
     fs::write(&win_bat_path, WINDOWS_BAT_CONTENT.as_bytes())
         .with_context(|| format!("Error al escribir `{}`", win_bat_path.display()))?;
@@ -238,6 +254,17 @@ pub fn run_pack(manifest_path: &Path, out_dir: &Path) -> Result<PackReport> {
         .with_context(|| format!("Error al escribir `{}`", linux_sh_path.display()))?;
     set_executable_if_unix(&linux_sh_path)?;
     tracked_files.push(linux_sh_path);
+
+    let win_lan_bat_path = out_dir.join(WINDOWS_LAN_BAT_FILENAME);
+    fs::write(&win_lan_bat_path, WINDOWS_LAN_BAT_CONTENT.as_bytes())
+        .with_context(|| format!("Error al escribir `{}`", win_lan_bat_path.display()))?;
+    tracked_files.push(win_lan_bat_path);
+
+    let linux_lan_sh_path = out_dir.join(LINUX_LAN_SH_FILENAME);
+    fs::write(&linux_lan_sh_path, LINUX_LAN_SH_CONTENT.as_bytes())
+        .with_context(|| format!("Error al escribir `{}`", linux_lan_sh_path.display()))?;
+    set_executable_if_unix(&linux_lan_sh_path)?;
+    tracked_files.push(linux_lan_sh_path);
 
     // 9. Generar <dest_dir>/CHECKSUMS.sha256
     let mut checksum_entries = Vec::with_capacity(tracked_files.len());

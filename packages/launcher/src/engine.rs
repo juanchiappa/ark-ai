@@ -62,6 +62,16 @@ impl EngineSupervisor {
         &self.active_plan
     }
 
+    #[cfg(test)]
+    pub fn new_running_for_test(plan: ExecutionPlan) -> Self {
+        Self {
+            status: EngineStatus::Running,
+            child: None,
+            active_model: Some(plan.recommended_model.clone()),
+            active_plan: plan,
+        }
+    }
+
     /// Devuelve el estado actualizado del motor, detectando si el subproceso terminó inesperadamente.
     pub fn status(&mut self) -> EngineStatus {
         if let Some(child) = self.child.as_mut() {

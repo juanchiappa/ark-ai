@@ -1,12 +1,15 @@
-//! Servidor HTTP local (`axum`), gestión multi-modelo, búsqueda FTS5 sin IA y proxy RAG.
+//! Servidor HTTP local/LAN (`axum`), autenticación por PIN, cola `Semaphore` y proxy RAG.
 
+use std::net::SocketAddr;
 use std::path::Path;
+use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
-use axum::extract::{Query, State};
-use axum::http::StatusCode;
-use axum::response::{Html, IntoResponse};
+use axum::extract::{ConnectInfo, Query, Request, State};
+use axum::http::{Extensions, HeaderMap, StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use hw_probe::{HardwareProfile, MemoryTelemetry, probe_memory_fast};
@@ -14,15 +17,17 @@ use rag_engine::{KnowledgeBase, SearchResult, format_rag_context};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tier_selector::{ExecutionPlan, ModelCompatibility, ModelEvaluation, discover_models};
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::{Mutex as AsyncMutex, Semaphore};
 
 use crate::engine::{EngineStatus, EngineSupervisor, LLAMA_SERVER_PORT};
+use crate::lan::{LanRuntimeConfig, constant_time_eq};
 use crate::paths::RuntimePaths;
-use crate::sse::{spawn_llama_sse_proxy, sse_single_error};
+use crate::sse::{QueueWaitGuard, spawn_llama_sse_proxy, sse_single_error};
 
 /// Interfaz web 100 % autocontenida embebida en el ejecutable.
 pub const INDEX_HTML: &str = include_str!("../assets/index.html");
 
+pub const SESSION_COOKIE_NAME: &str = "ark_session";
 const DEFAULT_SEARCH_LIMIT: usize = 6;
 const MAX_SEARCH_LIMIT: usize = 50;
 const RAG_CHAT_TOP_K: usize = 4;
@@ -128,13 +133,16 @@ pub fn open_rag_or_degrade(knowledge_db_path: &Path) -> (Option<KnowledgeBase>, 
     }
 }
 
-/// Estado compartido del servidor web local.
+/// Estado compartido del servidor web local / LAN.
 pub struct AppState {
     pub hardware: HardwareProfile,
     pub runtime_paths: RuntimePaths,
     pub supervisor: Arc<AsyncMutex<EngineSupervisor>>,
     pub knowledge_base: Arc<StdMutex<Option<KnowledgeBase>>>,
     pub rag_status: RagStatus,
+    pub lan_config: LanRuntimeConfig,
+    pub inference_semaphore: Arc<Semaphore>,
+    pub waiting_in_queue: Arc<AtomicUsize>,
     pub http_client: reqwest::Client,
     pub engine_chat_url: String,
 }
@@ -146,6 +154,7 @@ impl AppState {
         supervisor: Arc<AsyncMutex<EngineSupervisor>>,
         knowledge_base: Option<KnowledgeBase>,
         rag_status: RagStatus,
+        lan_config: LanRuntimeConfig,
     ) -> anyhow::Result<Self> {
         let http_client = reqwest::Client::builder()
             .timeout(Duration::from_secs(120))
@@ -158,6 +167,9 @@ impl AppState {
             supervisor,
             knowledge_base: Arc::new(StdMutex::new(knowledge_base)),
             rag_status,
+            lan_config,
+            inference_semaphore: Arc::new(Semaphore::new(1)),
+            waiting_in_queue: Arc::new(AtomicUsize::new(0)),
             http_client,
             engine_chat_url: format!("http://127.0.0.1:{LLAMA_SERVER_PORT}/v1/chat/completions"),
         })
@@ -172,6 +184,22 @@ pub struct StatusResponse {
     pub active_model: Option<String>,
     pub engine_status: EngineStatus,
     pub rag_status: RagStatus,
+}
+
+/// Respuesta de `GET /api/lan-info`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LanInfoResponse {
+    pub lan_enabled: bool,
+    pub url: Option<String>,
+    pub auth_required: bool,
+    pub qr_svg: Option<String>,
+    pub pin_hint: Option<String>,
+}
+
+/// Cuerpo recibido en `POST /api/auth/pin`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PinAuthRequest {
+    pub pin: String,
 }
 
 /// Respuesta de `GET /api/models`.
@@ -298,10 +326,12 @@ pub fn build_upstream_chat_payload_with_stream(
     })
 }
 
-/// Construye el `Router` de `axum` con las rutas locales del servidor.
+/// Construye el `Router` de `axum` aplicando el middleware de PIN para Modo Servidor LAN.
 pub fn build_router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/", get(serve_index))
+        .route("/api/auth/pin", post(post_auth_pin))
+        .route("/api/lan-info", get(get_lan_info))
         .route("/api/status", get(get_status))
         .route("/api/telemetry", get(get_telemetry))
         .route("/api/models", get(get_models))
@@ -309,11 +339,151 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/search", get(get_search))
         .route("/api/chat", post(post_chat))
         .route("/api/chat/stream", post(post_chat_stream))
+        .route_layer(middleware::from_fn_with_state(
+            Arc::clone(&state),
+            lan_pin_auth_middleware,
+        ))
         .with_state(state)
+}
+
+fn is_loopback_peer(extensions: &Extensions) -> bool {
+    extensions
+        .get::<ConnectInfo<SocketAddr>>()
+        .is_some_and(|ConnectInfo(addr)| addr.ip().to_canonical().is_loopback())
+}
+
+fn extract_cookie_value<'a>(headers: &'a HeaderMap, cookie_name: &str) -> Option<&'a str> {
+    for val in headers.get_all(header::COOKIE) {
+        let Ok(raw_str) = val.to_str() else {
+            continue;
+        };
+        for pair in raw_str.split(';') {
+            let trimmed = pair.trim();
+            if let Some((k, v)) = trimmed.split_once('=')
+                && k.trim() == cookie_name
+            {
+                return Some(v.trim());
+            }
+        }
+    }
+    None
+}
+
+fn is_request_authenticated(state: &AppState, is_loopback: bool, headers: &HeaderMap) -> bool {
+    if !state.lan_config.auth_required() || is_loopback {
+        return true;
+    }
+
+    let Some(ref expected_token) = state.lan_config.session_token else {
+        return true;
+    };
+
+    let Some(provided_token) = extract_cookie_value(headers, SESSION_COOKIE_NAME) else {
+        return false;
+    };
+
+    constant_time_eq(provided_token.as_bytes(), expected_token.as_bytes())
+}
+
+async fn lan_pin_auth_middleware(
+    State(state): State<Arc<AppState>>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let path = req.uri().path();
+    if path == "/" || path == "/api/auth/pin" || path == "/api/lan-info" {
+        return next.run(req).await;
+    }
+
+    let is_loopback = is_loopback_peer(req.extensions());
+    if is_request_authenticated(&state, is_loopback, req.headers()) {
+        return next.run(req).await;
+    }
+
+    (
+        StatusCode::UNAUTHORIZED,
+        Json(json!({
+            "error": "Autenticación por PIN requerida para clientes en Modo LAN.",
+            "auth_required": true
+        })),
+    )
+        .into_response()
 }
 
 async fn serve_index() -> Html<&'static str> {
     Html(INDEX_HTML)
+}
+
+async fn post_auth_pin(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<PinAuthRequest>,
+) -> Response {
+    let (Some(expected_pin), Some(session_token)) = (
+        state.lan_config.pin.as_deref(),
+        state.lan_config.session_token.as_deref(),
+    ) else {
+        return (
+            StatusCode::OK,
+            Json(json!({
+                "authenticated": true
+            })),
+        )
+            .into_response();
+    };
+
+    let candidate = req.pin.trim();
+    if !constant_time_eq(candidate.as_bytes(), expected_pin.as_bytes()) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({
+                "error": "PIN incorrecto. Verificá el código de 6 dígitos en la pantalla del equipo anfitrión."
+            })),
+        )
+            .into_response();
+    }
+
+    let set_cookie =
+        format!("{SESSION_COOKIE_NAME}={session_token}; HttpOnly; SameSite=Lax; Path=/");
+
+    (
+        StatusCode::OK,
+        [(header::SET_COOKIE, set_cookie)],
+        Json(json!({
+            "authenticated": true
+        })),
+    )
+        .into_response()
+}
+
+async fn get_lan_info(State(state): State<Arc<AppState>>, req: Request) -> Json<LanInfoResponse> {
+    let is_loopback = is_loopback_peer(req.extensions());
+    let is_authed = is_request_authenticated(&state, is_loopback, req.headers());
+
+    // Clientes remotos aún no autenticados solo reciben si se requiere PIN (sin filtrar QR ni PIN).
+    // El PIN (`pin_hint`) se expone únicamente al operador físico en loopback (`127.0.0.1` / `::1`).
+    let url = if is_authed {
+        state.lan_config.lan_url.clone()
+    } else {
+        None
+    };
+    let qr_svg = if is_authed {
+        state.lan_config.qr_svg.clone()
+    } else {
+        None
+    };
+    let pin_hint = if is_loopback {
+        state.lan_config.pin.clone()
+    } else {
+        None
+    };
+
+    Json(LanInfoResponse {
+        lan_enabled: state.lan_config.lan_enabled,
+        url,
+        auth_required: state.lan_config.auth_required(),
+        qr_svg,
+        pin_hint,
+    })
 }
 
 async fn get_telemetry() -> Json<MemoryTelemetry> {
@@ -534,36 +704,29 @@ async fn post_chat(
         }
     }
 
-    let use_rag = req.use_rag.unwrap_or(true);
-    let (rag_context_block, sources): (Option<String>, Vec<SearchResult>) = if use_rag
-        && let Some(ref query) = last_user_query
-    {
-        let guard = state
-            .knowledge_base
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-
-        if let Some(ref kb) = *guard {
-            match kb.search_fts(query, RAG_CHAT_TOP_K) {
-                Ok(hits) => {
-                    if hits.is_empty() && profile == PromptProfile::FreeTechnical {
-                        (None, Vec::new())
-                    } else {
-                        let formatted = format_rag_context(&hits);
-                        (Some(formatted), hits)
-                    }
-                }
-                Err(err) => {
-                    tracing::warn!(error = %err, "Fallo al consultar FTS5 durante /api/chat; continuando sin contexto RAG");
-                    (None, Vec::new())
+    let _inference_permit = match Arc::clone(&state.inference_semaphore).try_acquire_owned() {
+        Ok(permit) => permit,
+        Err(_) => {
+            let (mut wait_guard, _pos) = QueueWaitGuard::enter(Arc::clone(&state.waiting_in_queue));
+            let acquired = Arc::clone(&state.inference_semaphore).acquire_owned().await;
+            wait_guard.finish();
+            match acquired {
+                Ok(permit) => permit,
+                Err(_) => {
+                    return (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        Json(json!({
+                            "error": "Cola de inferencia cerrada."
+                        })),
+                    );
                 }
             }
-        } else {
-            (None, Vec::new())
         }
-    } else {
-        (None, Vec::new())
     };
+
+    let use_rag = req.use_rag.unwrap_or(true);
+    let (rag_context_block, sources): (Option<String>, Vec<SearchResult>) =
+        retrieve_rag_for_chat(&state, use_rag, last_user_query.as_deref(), profile);
 
     let upstream_payload = build_upstream_chat_payload(&req, profile, rag_context_block.as_deref());
 
@@ -632,7 +795,7 @@ async fn post_chat(
 async fn post_chat_stream(
     State(state): State<Arc<AppState>>,
     Json(req): Json<ChatRequest>,
-) -> axum::response::Response {
+) -> Response {
     let profile = match PromptProfile::parse_optional(req.prompt_profile.as_deref()) {
         Ok(p) => p,
         Err(msg) => return sse_single_error(msg).into_response(),
@@ -679,35 +842,8 @@ async fn post_chat_stream(
     }
 
     let use_rag = req.use_rag.unwrap_or(true);
-    let (rag_context_block, sources): (Option<String>, Vec<SearchResult>) = if use_rag
-        && let Some(ref query) = last_user_query
-    {
-        let guard = state
-            .knowledge_base
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-
-        if let Some(ref kb) = *guard {
-            match kb.search_fts(query, RAG_CHAT_TOP_K) {
-                Ok(hits) => {
-                    if hits.is_empty() && profile == PromptProfile::FreeTechnical {
-                        (None, Vec::new())
-                    } else {
-                        let formatted = format_rag_context(&hits);
-                        (Some(formatted), hits)
-                    }
-                }
-                Err(err) => {
-                    tracing::warn!(error = %err, "Fallo al consultar FTS5 durante /api/chat/stream; continuando sin contexto RAG");
-                    (None, Vec::new())
-                }
-            }
-        } else {
-            (None, Vec::new())
-        }
-    } else {
-        (None, Vec::new())
-    };
+    let (rag_context_block, sources) =
+        retrieve_rag_for_chat(&state, use_rag, last_user_query.as_deref(), profile);
 
     let upstream_payload =
         build_upstream_chat_payload_with_stream(&req, profile, rag_context_block.as_deref(), true);
@@ -717,8 +853,48 @@ async fn post_chat_stream(
         state.engine_chat_url.clone(),
         upstream_payload,
         sources,
+        Arc::clone(&state.inference_semaphore),
+        Arc::clone(&state.waiting_in_queue),
     )
     .into_response()
+}
+
+fn retrieve_rag_for_chat(
+    state: &AppState,
+    use_rag: bool,
+    query_opt: Option<&str>,
+    profile: PromptProfile,
+) -> (Option<String>, Vec<SearchResult>) {
+    if !use_rag {
+        return (None, Vec::new());
+    }
+    let Some(query) = query_opt else {
+        return (None, Vec::new());
+    };
+
+    let guard = state
+        .knowledge_base
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+    let Some(ref kb) = *guard else {
+        return (None, Vec::new());
+    };
+
+    match kb.search_fts(query, RAG_CHAT_TOP_K) {
+        Ok(hits) => {
+            if hits.is_empty() && profile == PromptProfile::FreeTechnical {
+                (None, Vec::new())
+            } else {
+                let formatted = format_rag_context(&hits);
+                (Some(formatted), hits)
+            }
+        }
+        Err(err) => {
+            tracing::warn!(error = %err, "Fallo al consultar FTS5 durante chat; continuando sin contexto RAG");
+            (None, Vec::new())
+        }
+    }
 }
 
 #[cfg(test)]
@@ -727,8 +903,11 @@ mod tests {
     use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
 
+    use axum::Extension;
     use tier_selector::{ComputeBackend, ModelTier};
     use tokio::net::TcpListener;
+
+    use crate::lan::generate_qr_svg;
 
     use super::*;
 
@@ -789,6 +968,16 @@ mod tests {
         }
     }
 
+    fn default_local_lan_cfg() -> LanRuntimeConfig {
+        LanRuntimeConfig {
+            lan_enabled: false,
+            lan_url: None,
+            qr_svg: None,
+            pin: None,
+            session_token: None,
+        }
+    }
+
     #[test]
     fn chat_payload_supports_strict_rag_and_free_technical_profiles() {
         let req = ChatRequest {
@@ -806,7 +995,6 @@ mod tests {
             prompt_profile: Some("strict_rag".to_string()),
         };
 
-        // 1) Perfil strict_rag sin evidencia externa
         let strict_payload = build_upstream_chat_payload(&req, PromptProfile::StrictRag, None);
         let msgs = strict_payload["messages"].as_array().unwrap();
         assert_eq!(msgs.len(), 2);
@@ -816,14 +1004,12 @@ mod tests {
         assert!(!sys_strict.contains("CONTEXTO DOCUMENTAL LOCAL VERIFICADO"));
         assert_eq!(strict_payload["temperature"], json!(0.1));
 
-        // 2) Perfil free_technical sin RAG
         let free_payload = build_upstream_chat_payload(&req, PromptProfile::FreeTechnical, None);
         let sys_free = free_payload["messages"][0]["content"].as_str().unwrap();
         assert!(sys_free.contains("sin preámbulos innecesarios"));
         assert!(!sys_free.contains("PROHIBIDO ALUCINAR"));
         assert_eq!(free_payload["temperature"], json!(0.35));
 
-        // 3) Perfil free_technical con bloque RAG inyectado
         let sample_results = vec![SearchResult {
             filename: "OMS_Agua.pdf".to_string(),
             rel_path: "salud/OMS_Agua.pdf".to_string(),
@@ -879,13 +1065,27 @@ mod tests {
             &paths, &plan,
         )));
         let (kb, rag_status) = open_rag_or_degrade(&paths.knowledge_db_path);
-        let state = Arc::new(AppState::new(hw, paths, supervisor, kb, rag_status).unwrap());
+        let state = Arc::new(
+            AppState::new(
+                hw,
+                paths,
+                supervisor,
+                kb,
+                rag_status,
+                default_local_lan_cfg(),
+            )
+            .unwrap(),
+        );
         let app = build_router(state);
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server_handle = tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
+            let _ = axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
         });
 
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
@@ -927,7 +1127,6 @@ mod tests {
             .unwrap();
         assert_eq!(chat_res.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
 
-        // GET /api/telemetry devuelve RAM válida de forma instantánea
         let tele_res = client
             .get(format!("{base_url}/api/telemetry"))
             .send()
@@ -938,7 +1137,6 @@ mod tests {
         assert!(tele_body.total_ram_mb > 0);
         assert!(tele_body.available_ram_mb <= tele_body.total_ram_mb);
 
-        // POST /api/chat/stream emite evento SSE `error` limpio cuando el motor está en MissingAssets
         let stream_res = client
             .post(format!("{base_url}/api/chat/stream"))
             .json(&json!({
@@ -986,19 +1184,32 @@ context_size = 4096
             &paths, &plan,
         )));
         let (kb, rag_status) = open_rag_or_degrade(&paths.knowledge_db_path);
-        let state = Arc::new(AppState::new(hw, paths, supervisor, kb, rag_status).unwrap());
+        let state = Arc::new(
+            AppState::new(
+                hw,
+                paths,
+                supervisor,
+                kb,
+                rag_status,
+                default_local_lan_cfg(),
+            )
+            .unwrap(),
+        );
         let app = build_router(state);
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server_handle = tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
+            let _ = axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
         });
 
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let base_url = format!("http://{addr}");
 
-        // 1) GET /api/models descubre el modelo catalogado y marca abliterated = true
         let models_res = client
             .get(format!("{base_url}/api/models"))
             .send()
@@ -1014,7 +1225,6 @@ context_size = 4096
         );
         assert!(models_body.models[0].entry.abliterated);
 
-        // 2) POST /api/engine/switch rechaza path traversal con 400 Bad Request
         let traversal_res = client
             .post(format!("{base_url}/api/engine/switch"))
             .json(&json!({ "filename": "../outside.gguf" }))
@@ -1023,7 +1233,6 @@ context_size = 4096
             .unwrap();
         assert_eq!(traversal_res.status(), reqwest::StatusCode::BAD_REQUEST);
 
-        // 3) POST /api/engine/switch hacia un modelo válido actualiza el plan activo (degradando a MissingAssets si falta llama-server)
         let switch_res = client
             .post(format!("{base_url}/api/engine/switch"))
             .json(&json!({ "filename": "qwen2.5-3b-abliterated.gguf" }))
@@ -1070,13 +1279,27 @@ context_size = 4096
         let (kb, rag_status) = open_rag_or_degrade(&paths.knowledge_db_path);
         assert!(matches!(rag_status, RagStatus::Ready { .. }));
 
-        let state = Arc::new(AppState::new(hw, paths, supervisor, kb, rag_status).unwrap());
+        let state = Arc::new(
+            AppState::new(
+                hw,
+                paths,
+                supervisor,
+                kb,
+                rag_status,
+                default_local_lan_cfg(),
+            )
+            .unwrap(),
+        );
         let app = build_router(state);
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server_handle = tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
+            let _ = axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
         });
 
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
@@ -1097,5 +1320,254 @@ context_size = 4096
         assert!(body.results[0].content.contains("SODIS"));
 
         server_handle.abort();
+    }
+
+    #[tokio::test]
+    async fn lan_pin_middleware_allows_loopback_blocks_remote_until_pin_cookie_and_protects_pin_hint()
+     {
+        let (hw, plan) = dummy_hw_and_plan();
+        let paths = dummy_paths(Path::new("__lan_pin_auth_test__"));
+        let supervisor = Arc::new(AsyncMutex::new(EngineSupervisor::spawn_or_degrade(
+            &paths, &plan,
+        )));
+
+        let qr_svg = generate_qr_svg("http://192.168.1.10:8080").unwrap();
+        let lan_cfg = LanRuntimeConfig {
+            lan_enabled: true,
+            lan_url: Some("http://192.168.1.10:8080".to_string()),
+            qr_svg: Some(qr_svg),
+            pin: Some("654321".to_string()),
+            session_token: Some(
+                "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789".to_string(),
+            ),
+        };
+
+        let state = Arc::new(
+            AppState::new(
+                hw,
+                paths,
+                supervisor,
+                None,
+                RagStatus::MissingDb {
+                    expected_db: "none".to_string(),
+                },
+                lan_cfg,
+            )
+            .unwrap(),
+        );
+
+        // A) Host local (ConnectInfo real en 127.0.0.1): accede sin cookie y ve pin_hint + QR SVG
+        let host_app = build_router(Arc::clone(&state));
+        let host_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let host_addr = host_listener.local_addr().unwrap();
+        let host_handle = tokio::spawn(async move {
+            let _ = axum::serve(
+                host_listener,
+                host_app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
+        });
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let host_url = format!("http://{host_addr}");
+
+        let host_status = client
+            .get(format!("{host_url}/api/status"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(host_status.status(), reqwest::StatusCode::OK);
+
+        let host_lan_info: LanInfoResponse = client
+            .get(format!("{host_url}/api/lan-info"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(host_lan_info.lan_enabled);
+        assert!(host_lan_info.auth_required);
+        assert_eq!(host_lan_info.pin_hint.as_deref(), Some("654321"));
+        assert!(
+            host_lan_info
+                .qr_svg
+                .as_deref()
+                .unwrap_or_default()
+                .contains("<svg")
+        );
+
+        // B) Cliente remoto simulado (ConnectInfo = 192.168.1.55:52000)
+        let remote_peer = SocketAddr::from(([192, 168, 1, 55], 52000));
+        let remote_app =
+            build_router(Arc::clone(&state)).layer(Extension(ConnectInfo(remote_peer)));
+        let remote_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let remote_addr = remote_listener.local_addr().unwrap();
+        let remote_handle = tokio::spawn(async move {
+            let _ = axum::serve(remote_listener, remote_app).await;
+        });
+
+        let remote_url = format!("http://{remote_addr}");
+
+        // 1. Sin cookie: /api/status recibe 401 Unauthorized y /api/lan-info NO expone pin_hint
+        let unauth_status = client
+            .get(format!("{remote_url}/api/status"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth_status.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+        let remote_lan_unauth: LanInfoResponse = client
+            .get(format!("{remote_url}/api/lan-info"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(remote_lan_unauth.auth_required);
+        assert_eq!(remote_lan_unauth.pin_hint, None);
+        assert_eq!(remote_lan_unauth.qr_svg, None);
+
+        // 2. PIN incorrecto devuelve 401
+        let bad_pin_res = client
+            .post(format!("{remote_url}/api/auth/pin"))
+            .json(&json!({ "pin": "000000" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_pin_res.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+        // 3. PIN correcto devuelve 200 + Set-Cookie ark_session=...
+        let ok_pin_res = client
+            .post(format!("{remote_url}/api/auth/pin"))
+            .json(&json!({ "pin": "654321" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_pin_res.status(), reqwest::StatusCode::OK);
+        let set_cookie_hdr = ok_pin_res
+            .headers()
+            .get(reqwest::header::SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert!(set_cookie_hdr.contains("ark_session="));
+        assert!(set_cookie_hdr.contains("HttpOnly"));
+        let cookie_pair = set_cookie_hdr.split(';').next().unwrap().to_string();
+
+        // 4. Con cookie válida: /api/status responde 200 OK (pero pin_hint sigue oculto a remotos)
+        let authed_status = client
+            .get(format!("{remote_url}/api/status"))
+            .header(reqwest::header::COOKIE, &cookie_pair)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(authed_status.status(), reqwest::StatusCode::OK);
+
+        let remote_lan_authed: LanInfoResponse = client
+            .get(format!("{remote_url}/api/lan-info"))
+            .header(reqwest::header::COOKIE, &cookie_pair)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(remote_lan_authed.pin_hint, None);
+        assert!(remote_lan_authed.qr_svg.is_some());
+
+        host_handle.abort();
+        remote_handle.abort();
+    }
+
+    #[tokio::test]
+    async fn semaphore_serializes_concurrent_inference_and_emits_queue_sse_event() {
+        // Servidor mock minimalista para /v1/chat/completions
+        let mock_llama = Router::new().route(
+            "/v1/chat/completions",
+            post(|| async {
+                (
+                    StatusCode::OK,
+                    [(header::CONTENT_TYPE, "text/event-stream")],
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"Listo\"}}]}\n\ndata: [DONE]\n\n",
+                )
+            }),
+        );
+        let mock_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mock_addr = mock_listener.local_addr().unwrap();
+        let mock_handle = tokio::spawn(async move {
+            let _ = axum::serve(mock_listener, mock_llama).await;
+        });
+
+        let (hw, plan) = dummy_hw_and_plan();
+        let paths = dummy_paths(Path::new("__semaphore_queue_test__"));
+        let supervisor = Arc::new(AsyncMutex::new(EngineSupervisor::new_running_for_test(
+            plan,
+        )));
+
+        let mut state_inner = AppState::new(
+            hw,
+            paths,
+            supervisor,
+            None,
+            RagStatus::MissingDb {
+                expected_db: "none".to_string(),
+            },
+            default_local_lan_cfg(),
+        )
+        .unwrap();
+        state_inner.engine_chat_url = format!("http://{mock_addr}/v1/chat/completions");
+        let state = Arc::new(state_inner);
+
+        // Retener el único permiso del Semaphore simulando otra consulta en curso
+        let held_permit = Arc::clone(&state.inference_semaphore)
+            .acquire_owned()
+            .await
+            .unwrap();
+
+        let app = build_router(Arc::clone(&state));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_handle = tokio::spawn(async move {
+            let _ = axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
+        });
+
+        // Liberar el permiso tras 80 ms para que la petición encolada avance
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            drop(held_permit);
+        });
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let stream_res = client
+            .post(format!("http://{addr}/api/chat/stream"))
+            .json(&json!({
+                "messages": [{ "role": "user", "content": "Consulta concurrente" }],
+                "use_rag": false
+            }))
+            .send()
+            .await
+            .unwrap();
+
+        assert_eq!(stream_res.status(), reqwest::StatusCode::OK);
+        let full_sse = stream_res.text().await.unwrap();
+
+        assert!(
+            full_sse.contains("event: queue"),
+            "debe emitir evento queue: {full_sse}"
+        );
+        assert!(full_sse.contains("Esperando turno en el motor..."));
+        assert!(full_sse.contains("event: token"));
+        assert!(full_sse.contains("Listo"));
+        assert!(full_sse.contains("event: done"));
+
+        server_handle.abort();
+        mock_handle.abort();
     }
 }

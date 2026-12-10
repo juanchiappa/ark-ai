@@ -22,6 +22,8 @@
 | `sha2` | MIT OR Apache-2.0 | Cálculo criptográfico SHA-256 para deduplicación e integridad de distribuciones USB (`rag-engine`, `usb-builder`). |
 | `lopdf` | MIT | Extracción local en Rust puro de texto página por página en manuales PDF (`rag-engine`). |
 | `toml` | MIT OR Apache-2.0 | Parseo de manifiestos declarativos `manifest.toml` y catálogos `catalog.toml` (`tier-selector`, `usb-builder`). |
+| `qrcode` | MIT OR Apache-2.0 | Generación local 100 % offline de códigos QR en formato SVG vectorial para conexión en Modo LAN (`launcher`). |
+| `getrandom` | MIT OR Apache-2.0 | Obtención de entropía criptográfica del sistema operativo para PINs de 6 dígitos y tokens de sesión LAN (`launcher`). |
 
 ---
 
