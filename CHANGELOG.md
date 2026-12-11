@@ -6,6 +6,15 @@ El formato se basa en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-10
+
+### Added
+- **Modo Servidor LAN 100 % Offline (`packages/launcher`):** Flags opt-in `--lan` (bindea `axum` a `0.0.0.0:<port>` manteniendo `llama-server` estrictamente aislado en `127.0.0.1:8081`), `--pin <codigo>` (o PIN aleatorio uniforme de 6 dígitos generado en arranque con `getrandom`) y `--no-auth`, detección de IPv4 LAN mediante consulta de ruteo UDP sin tráfico externo (`detect_lan_ipv4`) y generación de código QR en SVG 100 % offline (`qrcode`, `GET /api/lan-info`).
+- **Autenticación por PIN y Cola de Inferencia (`packages/launcher`):** Middleware `lan_pin_auth_middleware` basado en `ConnectInfo<SocketAddr>` (acceso directo para el host en loopback `127.0.0.1`/`::1` y sesión `HttpOnly` en tiempo constante vía `POST /api/auth/pin` para dispositivos móviles en LAN) junto a serialización de inferencia con `tokio::sync::Semaphore` (1 permiso + evento SSE `queue` con posición en espera).
+- **Visor Documental y Citas PDF Clickeables (`GET /api/docs/{*path}`):** Endpoint seguro de solo lectura confinado a `<base_dir>/biblioteca/` mediante validación sintáctica y `std::fs::canonicalize` anti-*path traversal*, sirviendo `.pdf`, `.md` y `.txt` con `Content-Disposition: inline` para abrir los manuales citados directamente en la página exacta (`#page=X`).
+- **Productividad en Campo y UI Mobile-First (`packages/launcher/assets/index.html`):** Favicon SVG geométrico inline + `GET /favicon.ico` (0 % `404`), 5 chips de acceso rápido de emergencia a 1 clic sobre FTS5, persistencia automática de conversación en `localStorage` (apta para USBs en solo lectura), botón **Exportar `.md`** (`ark-ai-sesion-YYYYMMDD-HHMM.md`) y diseño responsive `@media (max-width: 768px)` para celulares y tablets.
+- **Scripts Plug-and-Play LAN (`packages/usb-builder`):** Generación automática de `INICIAR_SERVIDOR_LAN_WINDOWS.bat` (`CRLF`) e `iniciar_servidor_lan_linux.sh` (`LF` + `+x`) incluidos en `CHECKSUMS.sha256`.
+
 ## [1.1.0] - 2026-12-08
 
 ### Added

@@ -1,12 +1,12 @@
 //! Servidor HTTP local/LAN (`axum`), autenticación por PIN, cola `Semaphore` y proxy RAG.
 
 use std::net::SocketAddr;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
-use axum::extract::{ConnectInfo, Query, Request, State};
+use axum::extract::{ConnectInfo, Path as AxumPath, Query, Request, State};
 use axum::http::{Extensions, HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
@@ -26,6 +26,13 @@ use crate::sse::{QueueWaitGuard, spawn_llama_sse_proxy, sse_single_error};
 
 /// Interfaz web 100 % autocontenida embebida en el ejecutable.
 pub const INDEX_HTML: &str = include_str!("../assets/index.html");
+
+/// Favicon SVG geométrico minimalista embebido (bóveda/chip `#0b0f14` / `#f1f5f9` / `#06b6d4`).
+pub const FAVICON_SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\">\
+<rect width=\"32\" height=\"32\" rx=\"6\" fill=\"#0b0f14\"/>\
+<rect x=\"6\" y=\"6\" width=\"20\" height=\"20\" rx=\"3\" fill=\"none\" stroke=\"#06b6d4\" stroke-width=\"2\"/>\
+<path d=\"M16 2v4M16 26v4M2 16h4M26 16h4\" stroke=\"#f1f5f9\" stroke-width=\"2\" stroke-linecap=\"round\"/>\
+<circle cx=\"16\" cy=\"16\" r=\"4\" fill=\"#06b6d4\"/></svg>";
 
 pub const SESSION_COOKIE_NAME: &str = "ark_session";
 const DEFAULT_SEARCH_LIMIT: usize = 6;
@@ -330,6 +337,7 @@ pub fn build_upstream_chat_payload_with_stream(
 pub fn build_router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/", get(serve_index))
+        .route("/favicon.ico", get(serve_favicon))
         .route("/api/auth/pin", post(post_auth_pin))
         .route("/api/lan-info", get(get_lan_info))
         .route("/api/status", get(get_status))
@@ -337,6 +345,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/models", get(get_models))
         .route("/api/engine/switch", post(post_engine_switch))
         .route("/api/search", get(get_search))
+        .route("/api/docs/{*path}", get(get_biblioteca_doc))
         .route("/api/chat", post(post_chat))
         .route("/api/chat/stream", post(post_chat_stream))
         .route_layer(middleware::from_fn_with_state(
@@ -391,7 +400,7 @@ async fn lan_pin_auth_middleware(
     next: Next,
 ) -> Response {
     let path = req.uri().path();
-    if path == "/" || path == "/api/auth/pin" || path == "/api/lan-info" {
+    if path == "/" || path == "/favicon.ico" || path == "/api/auth/pin" || path == "/api/lan-info" {
         return next.run(req).await;
     }
 
@@ -412,6 +421,17 @@ async fn lan_pin_auth_middleware(
 
 async fn serve_index() -> Html<&'static str> {
     Html(INDEX_HTML)
+}
+
+async fn serve_favicon() -> impl IntoResponse {
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "image/svg+xml"),
+            (header::CACHE_CONTROL, "public, max-age=86400"),
+        ],
+        FAVICON_SVG,
+    )
 }
 
 async fn post_auth_pin(
@@ -627,6 +647,135 @@ async fn get_search(
                 "error": format!("Error al ejecutar búsqueda FTS5 local: {err}")
             })),
         ),
+    }
+}
+
+/// Resuelve y valida de forma estricta una ruta relativa solicitada en `GET /api/docs/{*path}`
+/// asegurando que permanezca confinada dentro de `<base_dir>/biblioteca/`.
+pub fn resolve_safe_biblioteca_doc_path(
+    biblioteca_dir: &Path,
+    raw_rel_path: &str,
+) -> std::result::Result<PathBuf, (StatusCode, String)> {
+    if raw_rel_path.is_empty()
+        || raw_rel_path.contains('\0')
+        || raw_rel_path.starts_with('/')
+        || raw_rel_path.starts_with('\\')
+        || raw_rel_path.contains('\\')
+        || raw_rel_path.contains(':')
+    {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Ruta de documento inválida o no permitida.".to_string(),
+        ));
+    }
+
+    let mut clean_rel = PathBuf::new();
+    for segment in raw_rel_path.split('/') {
+        if segment.is_empty() || segment == "." || segment == ".." {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "Ruta rechazada por seguridad (path traversal no permitido).".to_string(),
+            ));
+        }
+
+        let mut comps = Path::new(segment).components();
+        match (comps.next(), comps.next()) {
+            (Some(Component::Normal(part)), None) => clean_rel.push(part),
+            _ => {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    "Segmento de ruta inválido.".to_string(),
+                ));
+            }
+        }
+    }
+
+    let Ok(canon_base) = std::fs::canonicalize(biblioteca_dir) else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            "El directorio local `biblioteca/` no se encuentra disponible.".to_string(),
+        ));
+    };
+
+    let candidate = biblioteca_dir.join(&clean_rel);
+    let canon_target = match std::fs::canonicalize(&candidate) {
+        Ok(p) => p,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Err((
+                StatusCode::NOT_FOUND,
+                format!("Documento no encontrado en la biblioteca local: `{raw_rel_path}`."),
+            ));
+        }
+        Err(_) => {
+            return Err((
+                StatusCode::NOT_FOUND,
+                format!("No se pudo acceder al documento solicitado: `{raw_rel_path}`."),
+            ));
+        }
+    };
+
+    if !canon_target.starts_with(&canon_base) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "Acceso denegado: la ruta apunta fuera del directorio `biblioteca/`.".to_string(),
+        ));
+    }
+
+    if !canon_target.is_file() {
+        return Err((
+            StatusCode::NOT_FOUND,
+            "La ruta solicitada no corresponde a un archivo regular.".to_string(),
+        ));
+    }
+
+    Ok(canon_target)
+}
+
+fn content_type_for_doc(path: &Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("pdf") => "application/pdf",
+        Some("md" | "markdown") => "text/markdown; charset=utf-8",
+        Some("txt") => "text/plain; charset=utf-8",
+        _ => "application/octet-stream",
+    }
+}
+
+async fn get_biblioteca_doc(
+    State(state): State<Arc<AppState>>,
+    AxumPath(doc_path): AxumPath<String>,
+) -> Response {
+    let resolved_path =
+        match resolve_safe_biblioteca_doc_path(&state.runtime_paths.biblioteca_dir, &doc_path) {
+            Ok(p) => p,
+            Err((status, msg)) => {
+                return (status, Json(json!({ "error": msg }))).into_response();
+            }
+        };
+
+    let content_type = content_type_for_doc(&resolved_path);
+    match tokio::fs::read(&resolved_path).await {
+        Ok(bytes) => (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, content_type),
+                (header::CONTENT_DISPOSITION, "inline"),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            ],
+            bytes,
+        )
+            .into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({
+                "error": format!("Error al leer el documento local: {err}")
+            })),
+        )
+            .into_response(),
     }
 }
 
@@ -1042,6 +1191,10 @@ mod tests {
         assert!(!lower.contains("unpkg"));
         assert!(!lower.contains("jsdelivr"));
         assert!(!lower.contains("cdnjs"));
+        assert!(
+            lower.contains("rel=\"icon\"") && lower.contains("data:image/svg+xml,"),
+            "index.html debe incluir el favicon SVG inline 100 % offline"
+        );
     }
 
     #[test]
@@ -1569,5 +1722,160 @@ context_size = 4096
 
         server_handle.abort();
         mock_handle.abort();
+    }
+
+    #[tokio::test]
+    async fn api_docs_serves_inline_biblioteca_files_and_blocks_path_traversal() {
+        let tmp = TempTestDir::new("api_docs_viewer");
+        let docs_dir = tmp.path.join("biblioteca");
+        let nested_dir = docs_dir.join("salud");
+        fs::create_dir_all(&nested_dir).unwrap();
+
+        let agua_content = "# Potabilización\nHervir el agua durante 3 minutos.";
+        fs::write(docs_dir.join("agua.md"), agua_content).unwrap();
+        fs::write(nested_dir.join("guia.pdf"), b"%PDF-1.4\n%MOCK_PDF_BYTES").unwrap();
+        fs::write(tmp.path.join("Cargo.toml"), "[package]\nname = \"secret\"").unwrap();
+
+        // Verificación unitaria directa del validador de rutas contra vectores de escape
+        assert_eq!(
+            resolve_safe_biblioteca_doc_path(&docs_dir, "../Cargo.toml")
+                .unwrap_err()
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            resolve_safe_biblioteca_doc_path(&docs_dir, "../../etc/passwd")
+                .unwrap_err()
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            resolve_safe_biblioteca_doc_path(&docs_dir, "/etc/passwd")
+                .unwrap_err()
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            resolve_safe_biblioteca_doc_path(&docs_dir, "agua\0.md")
+                .unwrap_err()
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            resolve_safe_biblioteca_doc_path(&docs_dir, "salud\\guia.pdf")
+                .unwrap_err()
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+
+        let (hw, plan) = dummy_hw_and_plan();
+        let paths = dummy_paths(&tmp.path);
+        let supervisor = Arc::new(AsyncMutex::new(EngineSupervisor::spawn_or_degrade(
+            &paths, &plan,
+        )));
+        let (kb, rag_status) = open_rag_or_degrade(&paths.knowledge_db_path);
+        let state = Arc::new(
+            AppState::new(
+                hw,
+                paths,
+                supervisor,
+                kb,
+                rag_status,
+                default_local_lan_cfg(),
+            )
+            .unwrap(),
+        );
+        let app = build_router(state);
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_handle = tokio::spawn(async move {
+            let _ = axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
+        });
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let base_url = format!("http://{addr}");
+
+        // 1) GET / devuelve HTML con favicon SVG inline y sin referencias externas, y /favicon.ico responde 200
+        let root_res = client.get(format!("{base_url}/")).send().await.unwrap();
+        assert_eq!(root_res.status(), reqwest::StatusCode::OK);
+        let root_html = root_res.text().await.unwrap();
+        assert!(root_html.contains("data:image/svg+xml,"));
+        assert!(!root_html.to_ascii_lowercase().contains("http://"));
+        assert!(!root_html.to_ascii_lowercase().contains("https://"));
+
+        let fav_res = client
+            .get(format!("{base_url}/favicon.ico"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(fav_res.status(), reqwest::StatusCode::OK);
+
+        // 2) GET /api/docs/agua.md devuelve 200 OK, Content-Disposition: inline y contenido exacto
+        let ok_md = client
+            .get(format!("{base_url}/api/docs/agua.md"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_md.status(), reqwest::StatusCode::OK);
+        assert_eq!(
+            ok_md
+                .headers()
+                .get(reqwest::header::CONTENT_DISPOSITION)
+                .and_then(|v| v.to_str().ok()),
+            Some("inline")
+        );
+        assert!(
+            ok_md
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or_default()
+                .starts_with("text/markdown")
+        );
+        assert_eq!(ok_md.text().await.unwrap(), agua_content);
+
+        // 3) GET /api/docs/salud/guia.pdf devuelve application/pdf + inline
+        let ok_pdf = client
+            .get(format!("{base_url}/api/docs/salud/guia.pdf"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_pdf.status(), reqwest::StatusCode::OK);
+        assert_eq!(
+            ok_pdf
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("application/pdf")
+        );
+
+        // 4) Intentos de path traversal HTTP son rechazados (400/403/404, nunca 200)
+        for hostile_suffix in [
+            "../Cargo.toml",
+            "..%2F..%2Fetc/passwd",
+            "..%2FCargo.toml",
+            "salud/..%2F..%2FCargo.toml",
+        ] {
+            let res = client
+                .get(format!("{base_url}/api/docs/{hostile_suffix}"))
+                .send()
+                .await
+                .unwrap();
+            let code = res.status();
+            assert!(
+                code == reqwest::StatusCode::BAD_REQUEST
+                    || code == reqwest::StatusCode::FORBIDDEN
+                    || code == reqwest::StatusCode::NOT_FOUND,
+                "sufijo hostil `{hostile_suffix}` devolvió código inesperado: {code}"
+            );
+            assert_ne!(code, reqwest::StatusCode::OK);
+        }
+
+        server_handle.abort();
     }
 }

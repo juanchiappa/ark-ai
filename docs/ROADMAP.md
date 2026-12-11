@@ -27,13 +27,13 @@ Esta hoja de ruta registra los hitos completados hasta `v1.0.0` y define la evol
 
 ---
 
-## `v1.2.0` — Estación de Campo Colaborativa (LAN) y Visor Documental *(Planificado)*
+## `v1.2.0` — Estación de Campo Colaborativa (LAN) y Visor Documental *(Completado)*
 
 **Objetivo:** Permitir que un único equipo anfitrión comparta de forma segura la estación offline con teléfonos/tablets en una red local aislada (sin Internet) y agilizar la inspección visual de manuales.
 
-- [ ] **Modo Servidor LAN:** Flags `--lan`, `--pin <codigo>` y `--no-auth`, generación 100 % offline de código QR en SVG para conexión rápida desde móviles, control de concurrencia de inferencia con `tokio::sync::Semaphore`, interfaz *mobile-first* y scripts plug-and-play LAN.
-- [ ] **Citas PDF Clickeables:** Endpoint seguro de solo lectura `GET /api/docs/{*path}` para abrir directamente el PDF citado en la página exacta (`#page=X`).
-- [ ] ** Productividad en Campo:** Historial de sesiones persistente en almacenamiento local del navegador, exportación de consultas/respuestas verificadas a Markdown (`.md`) y chips de consultas rápidas de emergencia.
+- [x] **Modo Servidor LAN:** Flags `--lan`, `--pin <codigo>` y `--no-auth`, generación 100 % offline de código QR en SVG para conexión rápida desde móviles, control de concurrencia de inferencia con `tokio::sync::Semaphore`, interfaz *mobile-first* y scripts plug-and-play LAN.
+- [x] **Citas PDF Clickeables:** Endpoint seguro de solo lectura `GET /api/docs/{*path}` para abrir directamente el PDF citado en la página exacta (`#page=X`).
+- [x] **Productividad en Campo:** Historial de sesiones persistente en almacenamiento local del navegador, exportación de consultas/respuestas verificadas a Markdown (`.md`) y chips de consultas rápidas de emergencia.
 
 ---
 
